@@ -291,6 +291,9 @@ fn job(o: &Order, doc: &Doc, pages: &[usize], (done, all): (usize, usize), out: 
     }
     let name = o.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let t = Ticket { name: &name, media: &o.media, kind: o.kind.as_deref(), quality: o.quality, gray: o.gray };
+    if cancel.load(Relaxed) {
+        return Ok(false);
+    }
     let id = o.printer.create(&t)?;
     let (tx, sent) = channel();
     let p = o.printer.clone();
@@ -302,9 +305,9 @@ fn job(o: &Order, doc: &Doc, pages: &[usize], (done, all): (usize, usize), out: 
     let (mut fails, mut asked) = (0, false);
     loop {
         if cancel.load(Relaxed) && !asked {
-            asked = true;
             out.send(Msg::Progress("Membatalkan".into()));
-            o.printer.cancel(id)?;
+            // printer yang sibuk bisa menolak, jadi diulang sampai diterima atau cetakan selesai
+            asked = o.printer.cancel(id).is_ok();
         }
         if let Ok(Err(e)) = sent.try_recv() {
             if asked {
@@ -438,6 +441,65 @@ mod tests {
         for s in ["0", "4-2", "6", "a", "1,,2", "1-99999999999999999999"] {
             assert!(parse_pages(s, 5).is_err(), "{s}");
         }
+    }
+
+    /// Printer tiruan: sibuk saat pertama kali diminta membatalkan.
+    #[test]
+    fn batal_diulang_saat_printer_sibuk() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.47:631").unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (c, t) = (cancel.clone(), tries.clone());
+        thread::spawn(move || {
+            for s in l.incoming() {
+                let (mut s, c, t) = (s.unwrap(), c.clone(), t.clone());
+                thread::spawn(move || {
+                    let (mut b, mut buf) = (vec![], [0; 65536]);
+                    let body = loop {
+                        let n = s.read(&mut buf).unwrap();
+                        b.extend(&buf[..n]);
+                        let Some(i) = b.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+                        let len: usize = String::from_utf8_lossy(&b[..i]).split("Content-Length: ").nth(1).unwrap().lines().next().unwrap().parse().unwrap();
+                        if b.len() >= i + 4 + len {
+                            break b[i + 4..].to_vec();
+                        }
+                    };
+                    let int = |tag: u8, name: &str, v: i32| [&[2, tag, 0, name.len() as u8], name.as_bytes(), &[0, 4], &v.to_be_bytes()].concat();
+                    let (mut status, mut attrs) = (0u16, vec![]);
+                    match body[3] {
+                        5 => {
+                            attrs = int(0x21, "job-id", 1);
+                            c.store(true, Relaxed);
+                        }
+                        8 if t.fetch_add(1, Relaxed) == 0 => status = 0x0507,
+                        9 => attrs = int(0x23, "job-state", if t.load(Relaxed) > 1 { 7 } else { 5 }),
+                        _ => {}
+                    }
+                    let r = [&[2, 0][..], &status.to_be_bytes(), &[0, 0, 0, 1], &attrs, &[3]].concat();
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", r.len());
+                    let _ = s.write_all(&r);
+                });
+            }
+        });
+        let o = Order {
+            printer: Printer { host: "127.0.0.47".into() },
+            path: "uji.png".into(),
+            pages: vec![0],
+            copies: 1,
+            duplex: false,
+            media: Media::known("jis_b5_182x257mm").unwrap(),
+            margins: [3.0; 4],
+            scale: Scale::Fit,
+            kind: None,
+            quality: 4,
+            dpi: 72,
+            gray: true,
+        };
+        let (tx, _rx) = channel();
+        let doc = Doc::Image(RgbImage::from_pixel(50, 70, image::Rgb([255; 3])));
+        assert_eq!(job(&o, &doc, &[0], (0, 1), &Out(tx, Default::default()), &cancel), Ok(false));
+        assert_eq!(tries.load(Relaxed), 2);
     }
 
     #[test]

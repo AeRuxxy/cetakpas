@@ -225,7 +225,7 @@ fn response(mut r: impl BufRead) -> io::Result<Vec<u8>> {
             if n == 0 {
                 return Ok(out);
             }
-            if out.len() as u64 + n > MAX {
+            if n > MAX - out.len() as u64 {
                 return Err(bad());
             }
             let before = out.len() as u64;
