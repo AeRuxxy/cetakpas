@@ -21,6 +21,12 @@ Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang diduk
 
 Sejauh ini baru dicoba dengan HP DeskJet seri 2900. Printer lain mungkin bisa, tetapi belum diuji. Printer yang hanya tersambung lewat USB tidak didukung.
 
+## Unduh
+
+Ambil `CetakPas.exe` dari halaman [Releases](https://github.com/AeRuxxy/cetakpas/releases/latest), lalu jalankan. Tidak perlu dipasang.
+
+File ini belum ditandatangani secara digital, jadi Windows SmartScreen mungkin menampilkan peringatan saat pertama dibuka. Kalau ragu, bangun sendiri dari kode dengan cara di bawah.
+
 ## Membangun dari kode
 
 Butuh [Rust](https://rustup.rs) 1.95 atau lebih baru. Proyek ini dibangun dan diuji dengan toolchain `x86_64-pc-windows-gnu` dan GCC dari [MSYS2](https://www.msys2.org).
