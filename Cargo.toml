@@ -1,0 +1,22 @@
+[package]
+name = "cetakpas"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang didukung printer"
+license = "MIT"
+repository = "https://github.com/AeRuxxy/cetakpas"
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+rfd = "0.18.0"
+windows = { version = "0.101.0", features = ["Data_Pdf", "Storage", "Storage_Streams", "Foundation", "UI", "Foundation_Collections", "Devices_Enumeration"] }
+windows-registry = "0.101.0"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+strip = true
+lto = "thin"
