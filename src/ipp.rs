@@ -173,20 +173,50 @@ pub fn caps_from(a: &[(String, Val)]) -> Caps {
     c
 }
 
+/// Jawaban HTTP; isi hanya dibaca untuk status 200.
+pub(crate) struct Reply {
+    pub status: u16,
+    pub location: Option<String>,
+    pub body: Vec<u8>,
+}
+
+pub(crate) struct Request<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub method: &'a str,
+    pub path: &'a str,
+    /// Content-Type; None = permintaan tanpa isi
+    pub kind: Option<&'a str>,
+    pub body: &'a [u8],
+    /// Batas besar jawaban
+    pub max: u64,
+}
+
 /// HTTP ditulis sendiri karena printer HP DeskJet 2900 tidak menjawab kalau nama header huruf kecil,
 /// sedangkan pustaka HTTP Rust selalu mengirim huruf kecil.
-fn post(host: &str, body: &[u8], limit: Option<Duration>) -> io::Result<Vec<u8>> {
-    let addr = (host, 631).to_socket_addrs()?.next().ok_or(io::ErrorKind::AddrNotAvailable)?;
+pub(crate) fn http(q: &Request, limit: Option<Duration>) -> io::Result<Reply> {
+    let Request { host, port, method, path, kind, body, max } = *q;
+    let addr = (host, port).to_socket_addrs()?.next().ok_or(io::ErrorKind::AddrNotAvailable)?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
     s.set_read_timeout(limit)?;
     s.set_write_timeout(limit)?;
-    write!(s, "POST /ipp/print HTTP/1.1\r\nHost: {host}:631\r\nContent-Type: application/ipp\r\nContent-Length: {}\r\n\r\n", body.len())?;
+    write!(s, "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\n")?;
+    if let Some(kind) = kind {
+        write!(s, "Content-Type: {kind}\r\nContent-Length: {}\r\n", body.len())?;
+    }
+    s.write_all(b"\r\n")?;
     s.write_all(body)?;
-    response(BufReader::new(s))
+    response(BufReader::new(s), max)
 }
 
-fn response(mut r: impl BufRead) -> io::Result<Vec<u8>> {
-    const MAX: u64 = 8 << 20;
+fn ok(r: Reply) -> io::Result<Vec<u8>> {
+    if r.status != 200 {
+        return Err(io::Error::other(format!("HTTP {}", r.status)));
+    }
+    Ok(r.body)
+}
+
+fn response(mut r: impl BufRead, max: u64) -> io::Result<Reply> {
     let bad = || io::Error::new(io::ErrorKind::InvalidData, "jawaban HTTP rusak");
     let line = |r: &mut dyn BufRead| -> io::Result<String> {
         let mut b = vec![];
@@ -198,34 +228,38 @@ fn response(mut r: impl BufRead) -> io::Result<Vec<u8>> {
     };
     loop {
         let status: u16 = line(&mut r)?.split(' ').nth(1).and_then(|x| x.parse().ok()).ok_or_else(bad)?;
-        let (mut len, mut chunked) = (None, false);
+        let (mut len, mut chunked, mut location) = (None, false, None);
         loop {
-            let h = line(&mut r)?.to_ascii_lowercase();
+            let raw = line(&mut r)?;
+            let h = raw.to_ascii_lowercase();
             if h.is_empty() {
                 break;
             }
             if let Some(v) = h.strip_prefix("content-length:") {
                 len = Some(v.trim().parse::<u64>().map_err(|_| bad())?);
             }
+            if h.starts_with("location:") {
+                location = Some(raw["location:".len()..].trim().to_string());
+            }
             chunked |= h.starts_with("transfer-encoding:") && h.contains("chunked");
         }
         if status == 100 {
             continue;
         }
-        if status != 200 {
-            return Err(io::Error::other(format!("HTTP {status}")));
-        }
         let mut out = vec![];
+        if status != 200 {
+            return Ok(Reply { status, location, body: out });
+        }
         if !chunked {
-            r.take(len.unwrap_or(MAX).min(MAX)).read_to_end(&mut out)?;
-            return if len.is_none_or(|l| l == out.len() as u64) { Ok(out) } else { Err(bad()) };
+            r.take(len.unwrap_or(max).min(max)).read_to_end(&mut out)?;
+            return if len.is_none_or(|l| l == out.len() as u64) { Ok(Reply { status, location, body: out }) } else { Err(bad()) };
         }
         loop {
             let n = u64::from_str_radix(line(&mut r)?.split(';').next().unwrap_or("").trim(), 16).map_err(|_| bad())?;
             if n == 0 {
-                return Ok(out);
+                return Ok(Reply { status, location, body: out });
             }
-            if n > MAX - out.len() as u64 {
+            if n > max - out.len() as u64 {
                 return Err(bad());
             }
             let before = out.len() as u64;
@@ -256,7 +290,8 @@ impl Printer {
     }
 
     fn send(&self, body: &[u8], limit: Option<Duration>) -> Res<Vec<(String, Val)>> {
-        let raw = post(&self.host, body, limit).map_err(|e| format!("Printer di {} tidak menjawab. Pastikan menyala dan satu Wi-Fi. ({e})", self.host))?;
+        let q = Request { host: &self.host, port: 631, method: "POST", path: "/ipp/print", kind: Some("application/ipp"), body, max: 8 << 20 };
+        let raw = http(&q, limit).and_then(ok).map_err(|e| format!("Printer di {} tidak menjawab. Pastikan menyala dan satu Wi-Fi. ({e})", self.host))?;
         let (st, a) = parse(&raw)?;
         match st {
             0..=0xff => Ok(a),
@@ -409,12 +444,15 @@ mod tests {
 
     #[test]
     fn jawaban_http() {
-        let ok = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n";
-        assert_eq!(response(&ok[..]).unwrap(), b"abcde");
-        assert_eq!(response(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"[..]).unwrap(), b"hi");
+        let baca = |b: &[u8]| response(b, 8 << 20).and_then(ok);
+        let utuh = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n";
+        assert_eq!(baca(&utuh[..]).unwrap(), b"abcde");
+        assert_eq!(baca(&b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"[..]).unwrap(), b"hi");
         for s in ["", "HTTP/1.1 404 X\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhi", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffff\r\n"] {
-            assert!(response(s.as_bytes()).is_err(), "{s}");
+            assert!(baca(s.as_bytes()).is_err(), "{s}");
         }
+        let r = response(&b"HTTP/1.1 201 Created\r\nLocation: http://x/eSCL/ScanJobs/Ab\r\nContent-Length: 0\r\n\r\n"[..], 8).unwrap();
+        assert_eq!((r.status, r.location.as_deref()), (201, Some("http://x/eSCL/ScanJobs/Ab")));
     }
 
     /// Bertanya ke printer sungguhan tanpa memakai kertas: CETAKPAS_HOST=ip cargo test -- --ignored
