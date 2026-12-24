@@ -29,6 +29,8 @@ pub struct Setup {
     pub h: f32,
     pub gray: bool,
     pub dpi: u32,
+    /// Cari tepi kertas sendiri; w dan h diabaikan
+    pub auto: bool,
 }
 
 /// Satu halaman hasil pindai, disimpan sebagai JPEG asli dari printer.
@@ -40,13 +42,22 @@ pub struct Page {
     pub gray: bool,
     /// Putaran searah jarum jam, kelipatan 90 derajat (0 sampai 3)
     pub turn: u8,
+    /// Kertas yang ditemukan di gambar: x, y, lebar, tinggi (piksel, sebelum diputar)
+    pub edge: Option<[u32; 4]>,
+    /// Tampilkan dan simpan seluruh gambar walau tepi kertas ditemukan
+    pub whole: bool,
 }
 
 impl Page {
+    /// Bagian gambar yang dipakai: x, y, lebar, tinggi (piksel, sebelum diputar)
+    pub fn crop(&self) -> [u32; 4] {
+        self.edge.filter(|_| !self.whole).unwrap_or([0, 0, self.px.0, self.px.1])
+    }
+
     /// Ukuran tegak setelah diputar, mm
     pub fn size(&self) -> (f32, f32) {
         let mm = |p: u32| p as f32 / self.dpi as f32 * 25.4;
-        let (w, h) = (mm(self.px.0), mm(self.px.1));
+        let (w, h) = (mm(self.crop()[2]), mm(self.crop()[3]));
         if self.turn % 2 == 1 { (h, w) } else { (w, h) }
     }
 
@@ -152,7 +163,7 @@ impl Scanner {
                 503 => {}
                 200 => {
                     let (w, h, parts) = sof(&r.body).ok_or("Hasil pindai rusak. Pindai ulang halaman ini.")?;
-                    return Ok(Some(Page { jpeg: Arc::new(r.body), px: (w, h), dpi, gray: parts == 1, turn: 0 }));
+                    return Ok(Some(Page { jpeg: Arc::new(r.body), px: (w, h), dpi, gray: parts == 1, turn: 0, edge: None, whole: false }));
                 }
                 404 | 410 => return Err("Scanner membatalkan pemindaian sebelum halaman jadi. Pindai ulang.".into()),
                 n => return Err(format!("Scanner gagal memindai (HTTP {n}). Cek pesan di printer, lalu pindai ulang.")),
@@ -280,7 +291,7 @@ mod tests {
         sync::Mutex,
     };
 
-    const SETUP: Setup = Setup { w: 210.0, h: 297.0, gray: true, dpi: 140 };
+    const SETUP: Setup = Setup { w: 210.0, h: 297.0, gray: true, dpi: 140, auto: false };
 
     /// Putih dengan kotak hitam di pojok kiri atas.
     fn jpeg(w: u32, h: u32, gray: bool) -> Vec<u8> {
@@ -408,7 +419,7 @@ mod tests {
 
     #[test]
     fn pdf_bisa_dibuka_lagi() {
-        let page = |w: u32, h: u32, gray: bool, turn: u8| Page { jpeg: Arc::new(jpeg(w, h, gray)), px: (w, h), dpi: 100, gray, turn };
+        let page = |w: u32, h: u32, gray: bool, turn: u8| Page { jpeg: Arc::new(jpeg(w, h, gray)), px: (w, h), dpi: 100, gray, turn, edge: None, whole: false };
         let pages = [page(400, 600, true, 0), page(500, 300, false, 1)];
         let path = std::env::temp_dir().join(format!("cetakpas_pindai_{}.pdf", std::process::id()));
         std::fs::write(&path, pdf(&pages)).unwrap();
@@ -435,7 +446,7 @@ mod tests {
     fn pindai_asli() {
         let s = Scanner { host: std::env::var("CETAKPAS_HOST").expect("isi CETAKPAS_HOST") };
         let start = Instant::now();
-        let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi: 150 }, &AtomicBool::new(false)).unwrap().unwrap();
+        let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi: 150, auto: false }, &AtomicBool::new(false)).unwrap().unwrap();
         let took = start.elapsed();
         let path = std::env::temp_dir().join("cetakpas_pindai_asli.pdf");
         std::fs::write(&path, pdf(std::slice::from_ref(&p))).unwrap();

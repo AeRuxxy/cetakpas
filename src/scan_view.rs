@@ -72,7 +72,7 @@ impl ScanView {
 
     pub fn setup(&self) -> Setup {
         let (_, w, h) = PAPERS[self.paper];
-        Setup { w, h, gray: self.gray, dpi: self.dpi }
+        Setup { w, h, gray: self.gray, dpi: self.dpi, auto: false }
     }
 
     pub fn unsaved(&self) -> bool {
@@ -394,7 +394,7 @@ mod tests {
 
     fn pindai(v: &mut ScanView, dpi: u32, replace: Option<usize>) {
         v.busy = Some(Busy { cancel: Default::default(), replace, stay: false });
-        let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0 };
+        let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false };
         v.finish(Ok(Some((page, RgbImage::new(1, 1))))).unwrap();
     }
 
