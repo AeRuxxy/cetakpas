@@ -2,6 +2,7 @@
 mod app;
 mod doc;
 mod ipp;
+mod lang;
 mod raster;
 mod scan;
 mod scan_view;
@@ -15,5 +16,5 @@ fn main() -> eframe::Result {
         centered: true,
         ..Default::default()
     };
-    eframe::run_native("CetakPas", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+    eframe::run_native("FitPrint", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }

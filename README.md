@@ -1,100 +1,104 @@
-# CetakPas
+# FitPrint
 
-Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang didukung printer Anda, termasuk B5 JIS dan ukuran khusus, serta memindai kertas menjadi PDF. Dibuat karena aplikasi bawaan printer sering hanya menawarkan A4 dan Letter.
+A Windows app that prints PDFs and images on every paper size your printer supports, including B5 JIS and custom sizes, and scans paper to PDF. I made it because the apps that come with printers often only offer A4 and Letter.
 
-![Menu CetakPas dalam tema gelap: keadaan printer, sisa tinta, dan pilihan cetak atau pindai](aset/tampilan.png)
+FitPrint was called CetakPas up to version 0.3.0. Your saved settings carry over.
 
-![Layar cetak: pratinjau kertas B5 dengan garis ukuran dan arsiran di tepi yang tidak tercetak](aset/cetak.png)
+![FitPrint menu in the dark theme, showing printer status, ink levels, and the choice to print or scan](aset/tampilan.png)
 
-## Fitur
+![Print screen: a B5 page preview with dimension lines and hatching over the edges that won't print](aset/cetak.png)
 
-- **Ukuran kertas dari printernya langsung.** Daftarnya dibaca dari printer lewat Wi-Fi, ditambah ukuran khusus dalam mm.
-- **Pratinjau sesuai cetakan.** Area yang tidak terjangkau printer diarsir, dan semua halaman yang akan dicetak diperiksa apakah isinya terpotong.
-- **Tiga skala:** ukuran asli 100%, Paskan, dan Penuhi.
-- **Pilihan halaman:** rentang seperti `1-3,5`, ganjil saja, atau genap saja.
-- **Bolak-balik manual** yang dipandu lembar demi lembar.
-- **Setelan cepat** untuk A4 70 gsm, B5 75 gsm, dan A4 glossy.
-- **Pindai ke PDF** dari kaca scanner: beberapa halaman menjadi satu berkas, bisa diputar, dipindai ulang, atau dihapus sebelum disimpan.
-- **Potong otomatis:** tepi kertas di kaca dicari sendiri dan sisanya dipotong. Tiap halaman bisa dikembalikan utuh.
-- Kualitas cetak, mode hitam-putih, jumlah salinan, sisa tinta, serta tema gelap (bawaan), terang, atau mengikuti Windows.
+## Features
 
-## Yang dibutuhkan
+- **Paper sizes straight from the printer.** The list is read from your printer over Wi-Fi, and you can add custom sizes in mm.
+- **A preview that matches the print.** Areas the printer can't reach are hatched, and every page you are about to print is checked for cut-off content.
+- **Three scales:** actual size 100%, Fit, and Fill.
+- **Page selection:** ranges like `1-3,5`, odd pages only, or even pages only.
+- **Two-sided printing by hand,** guided sheet by sheet.
+- **Quick settings** for A4 70 gsm, B5 75 gsm, and A4 glossy.
+- **Scan to PDF** from the scanner glass: combine several pages into one file, and rotate, rescan or delete pages before saving.
+- **Auto crop:** finds the paper edges on the glass and crops the rest. You can restore the full scan for any page.
+- Print quality, black and white mode, number of copies, and ink levels.
+- **English or Indonesian,** with a dark (default) or light theme, or one that matches Windows.
 
-- Windows 10 atau 11.
-- Printer jaringan yang mendukung IPP dan PWG Raster, di Wi-Fi yang sama. Printer bersertifikat Mopria umumnya mendukungnya.
+## Requirements
 
-Sejauh ini baru dicoba dengan HP DeskJet seri 2900. Printer lain mungkin bisa, tetapi belum diuji. Printer yang hanya tersambung lewat USB tidak didukung.
+- 64-bit Windows 10 or 11.
+- A network printer that supports IPP and PWG Raster, on the same Wi-Fi. Mopria-certified printers usually do.
 
-Untuk memindai, printernya harus punya scanner yang mendukung eSCL dan tersambung lewat Wi-Fi.
+So far it has only been tested with the HP DeskJet 2900 series. Other printers may work but are untested. Printers connected only by USB are not supported.
 
-## Unduh
+To scan, the printer needs a scanner that supports eSCL and is connected over Wi-Fi.
 
-Ambil `CetakPas.exe` dari halaman [Releases](https://github.com/AeRuxxy/cetakpas/releases/latest), lalu jalankan. Tidak perlu dipasang.
+## Download
 
-File ini belum ditandatangani secara digital, jadi Windows SmartScreen mungkin menampilkan peringatan saat pertama dibuka. Kalau ragu, bangun sendiri dari kode dengan cara di bawah.
+Get `FitPrint.exe` from the [Releases](https://github.com/AeRuxxy/fitprint/releases/latest) page and run it. There is nothing to install.
 
-## Membangun dari kode
+The file isn't digitally signed yet, so Windows SmartScreen may show a warning the first time you open it. If you'd rather not trust it, build it from source as described below.
 
-Butuh [Rust](https://rustup.rs) 1.95 atau lebih baru. Proyek ini dibangun dan diuji dengan toolchain `x86_64-pc-windows-gnu` dan GCC dari [MSYS2](https://www.msys2.org).
+## Build from source
+
+You need [Rust](https://rustup.rs) 1.95 or newer. The project is built and tested with the `x86_64-pc-windows-gnu` toolchain and GCC from [MSYS2](https://www.msys2.org).
 
 ```powershell
-git clone https://github.com/AeRuxxy/cetakpas.git
-cd cetakpas
+git clone https://github.com/AeRuxxy/fitprint.git
+cd fitprint
 cargo build --release
 ```
 
-Hasilnya ada di `target\release\cetakpas.exe`. Ikon aplikasi ditanam memakai `windres` dari MSYS2. Tanpa `windres`, aplikasi tetap jadi, tetapi file exe-nya tidak berikon.
+The result is `target\release\fitprint.exe`. The app icon is embedded with `windres` from MSYS2. Without `windres` the app still builds, but the exe has no icon.
 
-## Memakai
+## Printing
 
-1. Buka CetakPas, lalu pilih **Cetak berkas**. Printer di Wi-Fi dicari otomatis. Kalau tidak ketemu, pilih **Ganti printer** lalu isi alamat IP-nya.
-2. Tarik berkas PDF, PNG, atau JPG ke jendela.
-3. Pilih kertas yang ada di tray, lalu periksa pratinjaunya.
-4. Tekan **Cetak**.
+1. Open FitPrint and choose **Print a file**. It looks for printers on your Wi-Fi automatically. If yours isn't found, choose **Change printer** and enter its IP address.
+2. Drag a PDF, PNG or JPG into the window.
+3. Choose the paper that is in the tray, then check the preview.
+4. Press **Print**.
 
-Kalau ada isi yang terpotong, pilih **Paskan** agar halaman diperkecil sampai masuk area cetak.
+If something would be cut off, choose **Fit** to shrink the page into the printable area.
 
-## Memindai
+## Scanning
 
-1. Di menu, pilih **Pindai ke PDF**.
-2. Taruh kertas menghadap ke kaca, rapatkan ke sudut yang bertanda di scanner.
-3. Biarkan **Kertas di kaca** di **Otomatis**, atau pilih A4, B5, atau A5. Pilih warna dan ketajaman (150 sampai 1200 dpi), lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
-4. Kalau potongannya kurang pas, pilih **Utuh** di bagian **Tepi**. Potongan hanya menyembunyikan bagian luar kertas; gambar lengkapnya masih ada di dalam PDF.
-5. Tekan **Simpan halaman ke PDF**, lalu pilih nama dan foldernya.
+1. In the menu, choose **Scan to PDF**.
+2. Place the paper face down on the glass, lined up with the marked corner of the scanner.
+3. Leave **Paper on the glass** on **Auto**, or choose A4, B5 or A5. Choose the color and resolution (150 to 1200 dpi), then press **Scan page 1**. Repeat for more pages.
+4. If the crop isn't right, choose **Full** under **Edges**. Cropping only hides the area outside the paper; the full image stays inside the PDF.
+5. Press **Save to PDF** (the button also shows the number of pages), then choose a name and folder.
 
-Makin tajam makin lama. Di HP DeskJet seri 2900, satu halaman berwarna butuh sekitar 15 detik di 300 dpi, 1 menit di 600 dpi, dan 5 menit di 1200 dpi.
+Higher resolutions take longer. On an HP DeskJet 2900 series, one color page takes about 15 seconds at 300 dpi, 1 minute at 600 dpi, and 5 minutes at 1200 dpi.
 
-## Tes
+## Tests
 
 ```powershell
 cargo test
 ```
 
-Tiga tes butuh printer sungguhan dan dilewati secara bawaan. Tidak ada yang memakai kertas, tetapi `pindai_asli` memindai isi kaca scanner dan menyimpannya di folder sementara:
+Tests that need a real printer or extra files are skipped by default. None of the printer tests use paper, but `pindai_asli` scans whatever is on the glass and saves it to the temporary folder:
 
 ```powershell
-$env:CETAKPAS_HOST = "192.168.1.25"; cargo test -- --ignored
+$env:FITPRINT_HOST = "192.168.1.25"; cargo test asli -- --ignored
 ```
 
-## Susunan kode
+## Code layout
 
-| Berkas | Isi |
+Code comments and [DESIGN.md](DESIGN.md), which records the design direction, are in Indonesian.
+
+| File | Contents |
 |---|---|
-| `src/app.rs` | Jendela, menu, setelan cetak, dan pratinjau |
-| `src/scan_view.rs` | Layar pindai |
-| `src/scan.rs` | Pindai lewat eSCL dan penyusunan PDF |
-| `src/style.rs` | Warna, huruf, dan kontrol |
-| `src/worker.rs` | Kerja latar: cari printer, pratinjau, cetak, dan pindai |
-| `src/ipp.rs` | Komunikasi dengan printer (IPP) |
-| `src/raster.rs` | Penyusunan data cetak (PWG Raster) |
-| `src/doc.rs` | Membuka berkas dan menata halaman di kertas |
+| `src/app.rs` | Window, menu, print settings, and preview |
+| `src/scan_view.rs` | Scan screen |
+| `src/scan.rs` | Scanning over eSCL and building the PDF |
+| `src/lang.rs` | English and Indonesian text |
+| `src/style.rs` | Colors, fonts, and controls |
+| `src/worker.rs` | Background work: finding printers, previews, printing, and scanning |
+| `src/ipp.rs` | Talking to the printer (IPP) |
+| `src/raster.rs` | Building the print data (PWG Raster) |
+| `src/doc.rs` | Opening files and placing pages on paper |
 
-Arah desain tampilan dicatat di [DESIGN.md](DESIGN.md).
+## Privacy
 
-## Privasi
+Files are only sent to the printer on your network. FitPrint stores the printer's address and name, the paper size, the theme, and the language in `%APPDATA%\FitPrint\config.txt`.
 
-Berkas hanya dikirim ke printer di jaringan Anda. CetakPas menyimpan alamat printer, nama printer, ukuran kertas, dan tema di `%APPDATA%\CetakPas\config.txt`.
+## License
 
-## Lisensi
-
-[MIT](LICENSE). Proyek ini tidak berafiliasi dengan HP atau produsen printer lain.
+[MIT](LICENSE). This project is not affiliated with HP or any other printer maker.

@@ -1,4 +1,5 @@
 //! Klien IPP minimal: baca kemampuan printer, buat job, kirim dokumen, pantau, batalkan.
+use crate::lang::{tf, tr};
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{TcpStream, ToSocketAddrs},
@@ -30,7 +31,7 @@ impl Media {
         Some(Media { key: key.into(), w, h })
     }
     pub fn custom(w: f32, h: f32) -> Self {
-        Media { key: format!("custom_cetakpas_{w}x{h}mm"), w, h }
+        Media { key: format!("custom_fitprint_{w}x{h}mm"), w, h }
     }
     pub fn label(&self) -> String {
         let n = match self.key.rsplit_once('_').map_or("", |x| x.0) {
@@ -39,23 +40,23 @@ impl Media {
             "iso_a6" => "A6",
             "iso_b5" => "B5 ISO",
             "jis_b5" => "B5 JIS",
-            "iso_dl" => "Amplop DL",
-            "iso_c6" => "Amplop C6",
-            "na_number-10" => "Amplop No. 10",
+            "iso_dl" => tr("Envelope DL", "Amplop DL"),
+            "iso_c6" => tr("Envelope C6", "Amplop C6"),
+            "na_number-10" => tr("Envelope No. 10", "Amplop No. 10"),
             "na_letter" => "Letter",
             "na_legal" => "Legal",
             "na_executive" => "Executive",
-            "na_govt-letter" => "Foto 8 x 10 in",
-            "na_index-4x6" => "Foto 4 x 6 in",
-            "na_5x7" => "Foto 5 x 7 in",
-            "na_index-5x8" => "Kartu 5 x 8 in",
-            "oe_photo-l" => "Foto L",
-            "om_small-photo" => "Foto 10 x 15 cm",
-            "jpn_photo-2l" => "Foto 2L",
-            "jpn_hagaki" => "Kartu pos Hagaki",
-            "jpn_chou3" => "Amplop Chou 3",
-            "jpn_chou4" => "Amplop Chou 4",
-            "custom_cetakpas" => "Ukuran khusus",
+            "na_govt-letter" => tr("Photo 8 x 10 in", "Foto 8 x 10 in"),
+            "na_index-4x6" => tr("Photo 4 x 6 in", "Foto 4 x 6 in"),
+            "na_5x7" => tr("Photo 5 x 7 in", "Foto 5 x 7 in"),
+            "na_index-5x8" => tr("Card 5 x 8 in", "Kartu 5 x 8 in"),
+            "oe_photo-l" => tr("Photo L", "Foto L"),
+            "om_small-photo" => tr("Photo 10 x 15 cm", "Foto 10 x 15 cm"),
+            "jpn_photo-2l" => tr("Photo 2L", "Foto 2L"),
+            "jpn_hagaki" => tr("Card Hagaki", "Kartu pos Hagaki"),
+            "jpn_chou3" => tr("Envelope Chou 3", "Amplop Chou 3"),
+            "jpn_chou4" => tr("Envelope Chou 4", "Amplop Chou 4"),
+            "custom_fitprint" => tr("Custom size", "Ukuran khusus"),
             other => return other.to_string(),
         };
         n.to_string()
@@ -100,7 +101,7 @@ fn head(op: u16, uri: &str) -> Vec<u8> {
 
 /// Atribut IPP datar; nama anggota koleksi ikut sebagai Text di bawah nama atribut induknya.
 pub fn parse(b: &[u8]) -> Res<(u16, Vec<(String, Val)>)> {
-    let bad = || "Jawaban printer tidak bisa dibaca.".to_string();
+    let bad = || tr("The printer's reply can't be read.", "Jawaban printer tidak bisa dibaca.").to_string();
     let u16_at = |i: usize| b.get(i..i + 2).map(|x| u16::from_be_bytes([x[0], x[1]])).ok_or_else(bad);
     let i32_of = |v: &[u8], o: usize| v.get(o..o + 4).map(|x| i32::from_be_bytes(x.try_into().unwrap()));
     let status = u16_at(2)?;
@@ -217,7 +218,7 @@ fn ok(r: Reply) -> io::Result<Vec<u8>> {
 }
 
 fn response(mut r: impl BufRead, max: u64) -> io::Result<Reply> {
-    let bad = || io::Error::new(io::ErrorKind::InvalidData, "jawaban HTTP rusak");
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, tr("bad HTTP reply", "jawaban HTTP rusak"));
     let line = |r: &mut dyn BufRead| -> io::Result<String> {
         let mut b = vec![];
         r.take(8192).read_until(b'\n', &mut b)?;
@@ -291,13 +292,13 @@ impl Printer {
 
     fn send(&self, body: &[u8], limit: Option<Duration>) -> Res<Vec<(String, Val)>> {
         let q = Request { host: &self.host, port: 631, method: "POST", path: "/ipp/print", kind: Some("application/ipp"), body, max: 8 << 20 };
-        let raw = http(&q, limit).and_then(ok).map_err(|e| format!("Printer di {} tidak menjawab. Pastikan menyala dan satu Wi-Fi. ({e})", self.host))?;
+        let raw = http(&q, limit).and_then(ok).map_err(|e| tf!("The printer at {} isn't responding. Check that it is on and on the same Wi-Fi. ({e})", "Printer di {} tidak menjawab. Pastikan menyala dan satu Wi-Fi. ({e})"; self.host))?;
         let (st, a) = parse(&raw)?;
         match st {
             0..=0xff => Ok(a),
-            0x040b => Err("Printer menolak pengaturan ini. Coba ukuran atau jenis kertas lain.".into()),
-            0x0507 => Err("Printer sedang sibuk. Tunggu sebentar lalu coba lagi.".into()),
-            _ => Err(format!("Printer menolak permintaan (kode {st:#06x}).")),
+            0x040b => Err(tr("The printer rejected these settings. Try another paper size or type.", "Printer menolak pengaturan ini. Coba ukuran atau jenis kertas lain.").into()),
+            0x0507 => Err(tr("The printer is busy. Wait a moment and try again.", "Printer sedang sibuk. Tunggu sebentar lalu coba lagi.").into()),
+            _ => Err(tf!("The printer rejected the request (code {st:#06x}).", "Printer menolak permintaan (kode {st:#06x}).")),
         }
     }
 
@@ -309,14 +310,14 @@ impl Printer {
         b.push(3);
         let c = caps_from(&self.send(&b, Self::QUICK)?);
         if c.media.is_empty() || c.dpis.is_empty() {
-            return Err("Printer ini tidak mendukung format cetak yang dipakai CetakPas (PWG Raster).".into());
+            return Err(tr("This printer doesn't support the print format FitPrint uses (PWG Raster).", "Printer ini tidak mendukung format cetak yang dipakai FitPrint (PWG Raster).").into());
         }
         Ok(c)
     }
 
     fn ticket(&self, op: u16, t: &Ticket) -> Vec<u8> {
         let mut b = head(op, &self.uri());
-        attr(&mut b, 0x42, "requesting-user-name", b"CetakPas");
+        attr(&mut b, 0x42, "requesting-user-name", b"FitPrint");
         // batas nama IPP 255 byte
         let name: String = t.name.chars().take(60).collect();
         attr(&mut b, 0x42, "job-name", name.as_bytes());
@@ -355,13 +356,13 @@ impl Printer {
     }
 
     pub fn create(&self, t: &Ticket) -> Res<i32> {
-        int(&self.send(&self.ticket(5, t), Self::QUICK)?, "job-id").ok_or_else(|| "Printer tidak memberi nomor cetakan.".into())
+        int(&self.send(&self.ticket(5, t), Self::QUICK)?, "job-id").ok_or_else(|| tr("The printer didn't return a job number.", "Printer tidak memberi nomor cetakan.").into())
     }
 
     fn job(&self, op: u16, id: i32) -> Vec<u8> {
         let mut b = head(op, &self.uri());
         attr(&mut b, 0x21, "job-id", &id.to_be_bytes());
-        attr(&mut b, 0x42, "requesting-user-name", b"CetakPas");
+        attr(&mut b, 0x42, "requesting-user-name", b"FitPrint");
         b
     }
 
@@ -384,7 +385,7 @@ impl Printer {
     pub fn job_state(&self, id: i32) -> Res<i32> {
         let mut b = self.job(9, id);
         b.push(3);
-        int(&self.send(&b, Self::QUICK)?, "job-state").ok_or_else(|| "Status cetakan tidak terbaca.".into())
+        int(&self.send(&b, Self::QUICK)?, "job-state").ok_or_else(|| tr("Couldn't read the print status.", "Status cetakan tidak terbaca.").into())
     }
 
     /// Masalah yang perlu tindakan pengguna, misalnya kertas habis.
@@ -403,15 +404,15 @@ fn int(a: &[(String, Val)], k: &str) -> Option<i32> {
 
 fn explain(r: &str) -> Option<String> {
     let s = if r.starts_with("media-empty") || r.starts_with("media-needed") {
-        "Kertas habis. Isi tray, lalu tekan tombol lanjut di printer."
+        tr("Out of paper. Fill the tray, then press the resume button on the printer.", "Kertas habis. Isi tray, lalu tekan tombol lanjut di printer.")
     } else if r.starts_with("media-jam") {
-        "Kertas macet. Keluarkan kertasnya, lalu tekan tombol lanjut di printer."
+        tr("Paper jam. Remove the paper, then press the resume button on the printer.", "Kertas macet. Keluarkan kertasnya, lalu tekan tombol lanjut di printer.")
     } else if r.starts_with("cover-open") || r.starts_with("door-open") || r.starts_with("interlock-open") {
-        "Penutup printer terbuka. Tutup dulu."
+        tr("A printer cover is open. Close it first.", "Penutup printer terbuka. Tutup dulu.")
     } else if r.starts_with("marker-supply-empty") {
-        "Tinta habis."
+        tr("Out of ink.", "Tinta habis.")
     } else if r.ends_with("-error") {
-        return Some(format!("Printer melaporkan masalah: {r}. Cek printernya."));
+        return Some(tf!("The printer reports a problem: {r}. Check the printer.", "Printer melaporkan masalah: {r}. Cek printernya."));
     } else {
         return None;
     };
@@ -455,11 +456,11 @@ mod tests {
         assert_eq!((r.status, r.location.as_deref()), (201, Some("http://x/eSCL/ScanJobs/Ab")));
     }
 
-    /// Bertanya ke printer sungguhan tanpa memakai kertas: CETAKPAS_HOST=ip cargo test -- --ignored
+    /// Bertanya ke printer sungguhan tanpa memakai kertas: FITPRINT_HOST=ip cargo test -- --ignored
     #[test]
     #[ignore]
     fn printer_asli_menerima_semua_ukuran() {
-        let p = Printer { host: std::env::var("CETAKPAS_HOST").expect("isi CETAKPAS_HOST") };
+        let p = Printer { host: std::env::var("FITPRINT_HOST").expect("isi FITPRINT_HOST") };
         let c = p.caps().unwrap();
         println!("{c:?}");
         let mut all = c.media.clone();

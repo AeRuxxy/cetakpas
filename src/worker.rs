@@ -1,4 +1,5 @@
 //! Kerja latar: cari printer, buat pratinjau, dan jalankan cetakan tanpa membekukan jendela.
+use crate::lang::{tf, tr};
 use crate::{
     doc::{clipped, Doc, Scale},
     ipp::{Caps, Media, Printer, Ticket},
@@ -203,7 +204,7 @@ pub fn viewer(out: Out) -> Sender<View> {
                     let r = Doc::open(&p).and_then(|d| {
                         let s = (0..d.pages()).map(|i| d.size(i)).collect::<Result<Vec<_>, _>>()?;
                         if s.is_empty() {
-                            return Err("File ini tidak punya halaman.".into());
+                            return Err(tr("This file has no pages.", "File ini tidak punya halaman.").into());
                         }
                         doc = Some(d);
                         Ok(s)
@@ -305,7 +306,7 @@ fn job(o: &Order, doc: &Doc, pages: &[usize], (done, all): (usize, usize), out: 
         if cancel.load(Relaxed) {
             return Ok(false);
         }
-        out.send(Msg::Progress(format!("Menyiapkan halaman {} ({} dari {all})", p + 1, done + i + 1)));
+        out.send(Msg::Progress(tf!("Preparing page {} ({} of {all})", "Menyiapkan halaman {} ({} dari {all})"; p + 1, done + i + 1)));
         let img = doc.compose(*p, &o.media, o.margins, o.scale, o.dpi)?;
         raster::page(&mut data, &img, &o.media, o.dpi, o.gray, o.quality, pages.len() as u32);
     }
@@ -321,11 +322,11 @@ fn job(o: &Order, doc: &Doc, pages: &[usize], (done, all): (usize, usize), out: 
         let _ = tx.send(p.document(id, &data));
     });
     let nums = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", ");
-    out.send(Msg::Progress(format!("Mencetak halaman {nums}")));
+    out.send(Msg::Progress(tf!("Printing page {nums}", "Mencetak halaman {nums}")));
     let (mut fails, mut asked) = (0, false);
     loop {
         if cancel.load(Relaxed) && !asked {
-            out.send(Msg::Progress("Membatalkan".into()));
+            out.send(Msg::Progress(tr("Cancelling", "Membatalkan").into()));
             // printer yang sibuk bisa menolak, jadi diulang sampai diterima atau cetakan selesai
             asked = o.printer.cancel(id).is_ok();
         }
@@ -339,13 +340,13 @@ fn job(o: &Order, doc: &Doc, pages: &[usize], (done, all): (usize, usize), out: 
         match o.printer.job_state(id) {
             Ok(9) => return Ok(!asked),
             Ok(7) if asked => return Ok(false),
-            Ok(7) => return Err("Cetakan dibatalkan dari printer.".into()),
-            Ok(8) => return Err("Printer menghentikan cetakan. Cek kertas dan pesan di printer, lalu coba lagi.".into()),
+            Ok(7) => return Err(tr("The print was cancelled at the printer.", "Cetakan dibatalkan dari printer.").into()),
+            Ok(8) => return Err(tr("The printer stopped the print. Check the paper and any message on the printer, then try again.", "Printer menghentikan cetakan. Cek kertas dan pesan di printer, lalu coba lagi.").into()),
             Ok(_) => fails = 0,
             Err(e) => {
                 fails += 1;
                 if fails > 5 {
-                    return Err(format!("Sambungan ke printer terputus. Cek kertas yang sudah keluar sebelum mencetak ulang. ({e})"));
+                    return Err(tf!("Lost the connection to the printer. Check which pages came out before printing again. ({e})", "Sambungan ke printer terputus. Cek kertas yang sudah keluar sebelum mencetak ulang. ({e})"));
                 }
             }
         }
@@ -365,8 +366,8 @@ pub enum Parity {
 pub fn only(mut v: Vec<usize>, p: Parity) -> Result<Vec<usize>, String> {
     v.retain(|i| p == Parity::All || (i % 2 == 0) == (p == Parity::Odd));
     match p {
-        Parity::Odd if v.is_empty() => Err("Tidak ada halaman ganjil di pilihan ini".into()),
-        Parity::Even if v.is_empty() => Err("Tidak ada halaman genap di pilihan ini".into()),
+        Parity::Odd if v.is_empty() => Err(tr("There are no odd pages in this selection", "Tidak ada halaman ganjil di pilihan ini").into()),
+        Parity::Even if v.is_empty() => Err(tr("There are no even pages in this selection", "Tidak ada halaman genap di pilihan ini").into()),
         _ => Ok(v),
     }
 }
@@ -378,13 +379,13 @@ pub fn parse_pages(s: &str, total: usize) -> Result<Vec<usize>, String> {
     }
     let mut v = vec![];
     for part in s.split(',') {
-        let num = |x: &str| x.trim().parse::<usize>().map_err(|_| "Tulis nomor halaman seperti 1-3,5".to_string());
+        let num = |x: &str| x.trim().parse::<usize>().map_err(|_| tr("Enter page numbers like 1-3,5", "Tulis nomor halaman seperti 1-3,5").to_string());
         let (a, b) = match part.split_once('-') {
             Some((a, b)) => (num(a)?, num(b)?),
             None => (num(part)?, num(part)?),
         };
         if a == 0 || a > b || b > total {
-            return Err(format!("Halaman yang ada: 1 sampai {total}"));
+            return Err(tf!("Available pages: 1 to {total}", "Halaman yang ada: 1 sampai {total}"));
         }
         v.extend(a - 1..b);
     }
@@ -412,7 +413,7 @@ mod tests {
 
     #[test]
     fn pratinjau_dan_pemeriksaan() {
-        let p = std::env::temp_dir().join(format!("cetakpas_uji_{}.png", std::process::id()));
+        let p = std::env::temp_dir().join(format!("fitprint_uji_{}.png", std::process::id()));
         // 182 x 257 mm pada 300 dpi, merah di tepi bawah
         let mut img = RgbImage::from_pixel(2150, 3035, image::Rgb([255; 3]));
         for y in 3000..3035 {

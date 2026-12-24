@@ -1,4 +1,5 @@
 //! Buka PDF (mesin bawaan Windows) atau gambar, lalu susun halamannya di atas kertas.
+use crate::lang::{tf, tr};
 use crate::{ipp::Media, raster::px};
 use image::{imageops, Rgb, RgbImage};
 use std::{mem::ManuallyDrop, path::Path};
@@ -26,9 +27,9 @@ pub enum Doc {
 
 impl Doc {
     pub fn open(path: &Path) -> Result<Doc, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("File tidak bisa dibuka: {e}"))?;
+        let bytes = std::fs::read(path).map_err(|e| tf!("Couldn't open the file: {e}", "File tidak bisa dibuka: {e}"))?;
         if !bytes.starts_with(b"%PDF") {
-            let img = image::load_from_memory(&bytes).map_err(|_| "File ini bukan PDF, PNG, atau JPG yang bisa dibaca.")?;
+            let img = image::load_from_memory(&bytes).map_err(|_| tr("This file isn't a readable PDF, PNG or JPG.", "File ini bukan PDF, PNG, atau JPG yang bisa dibaca."))?;
             // latar transparan dicetak putih, bukan hitam
             let mut rgba = img.to_rgba8();
             rgba.pixels_mut().for_each(|p| {
@@ -48,9 +49,9 @@ impl Doc {
         })()
         .map_err(|e| {
             if e.code().0 as u32 == 0x8007052B {
-                "PDF ini dikunci kata sandi. Buka kuncinya dulu.".into()
+                tr("This PDF is password protected. Unlock it first.", "PDF ini dikunci kata sandi. Buka kuncinya dulu.").into()
             } else {
-                format!("PDF tidak bisa dibuka: {}", e.message())
+                tf!("Couldn't open the PDF: {}", "PDF tidak bisa dibuka: {}"; e.message())
             }
         })
     }
@@ -76,7 +77,7 @@ impl Doc {
     fn render(&self, page: usize, w: u32, h: u32) -> Result<RgbImage, String> {
         // shortcut: halaman dirender utuh, ganti ke render per potongan kalau butuh poster besar
         if w as u64 * h as u64 > 120_000_000 {
-            return Err("Halaman ini terlalu besar untuk ukuran asli. Pakai skala Paskan.".into());
+            return Err(tr("This page is too large for actual size. Use the Fit scale.", "Halaman ini terlalu besar untuk ukuran asli. Pakai skala Paskan.").into());
         }
         match self {
             Doc::Image(i) => Ok(imageops::resize(i, w, h, imageops::FilterType::Triangle)),
@@ -94,7 +95,7 @@ impl Doc {
                     r.ReadBytes(&mut b)?;
                     Ok(b)
                 })()
-                .map_err(|e| format!("Halaman {} gagal dirender: {}", page + 1, e.message()))?;
+                .map_err(|e| tf!("Couldn't render page {}: {}", "Halaman {} gagal dirender: {}"; page + 1, e.message()))?;
                 let mut img = image::load_from_memory(&png).map_err(|e| e.to_string())?.to_rgb8();
                 if img.dimensions() != (w, h) {
                     img = imageops::resize(&img, w, h, imageops::FilterType::Triangle);

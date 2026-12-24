@@ -1,11 +1,11 @@
 [package]
-name = "cetakpas"
-version = "0.3.0"
+name = "fitprint"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang didukung printer"
+description = "Windows app that prints PDFs and images on every paper size your printer supports"
 license = "MIT"
-repository = "https://github.com/AeRuxxy/cetakpas"
+repository = "https://github.com/AeRuxxy/fitprint"
 
 [dependencies]
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "default_fonts", "glow"] }

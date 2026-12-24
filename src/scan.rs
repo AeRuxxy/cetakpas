@@ -1,4 +1,5 @@
 //! Klien eSCL minimal: pindai satu halaman dari kaca scanner, lalu gabungkan halaman menjadi PDF.
+use crate::lang::{tf, tr};
 use crate::{
     ipp::{http, Reply, Request},
     worker::PREVIEW_DPI,
@@ -25,7 +26,9 @@ const LIMIT: Duration = Duration::from_secs(180);
 fn page_limit(dpi: u32) -> Duration {
     if dpi > 600 { Duration::from_secs(900) } else { LIMIT }
 }
-const NO_SCANNER: &str = "Printer ini tidak punya scanner yang bisa dipakai CetakPas.";
+fn no_scanner() -> String {
+    tr("This printer has no scanner that FitPrint can use.", "Printer ini tidak punya scanner yang bisa dipakai FitPrint.").into()
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Setup {
@@ -90,8 +93,8 @@ impl Scanner {
         let xml = String::from_utf8_lossy(&caps.body);
         match caps.status {
             200 if xml.contains("PlatenInputCaps") => {}
-            200 | 404 => return Err(NO_SCANNER.into()),
-            n => return Err(format!("Scanner belum siap (HTTP {n}). Tunggu sebentar lalu coba lagi.")),
+            200 | 404 => return Err(no_scanner()),
+            n => return Err(tf!("The scanner isn't ready (HTTP {n}). Wait a moment and try again.", "Scanner belum siap (HTTP {n}). Tunggu sebentar lalu coba lagi.")),
         }
         // satuan wilayah eSCL: 1/300 inci; bawaan = kaca A4 penuh
         let max = |tag: &str, a4: u32| numbers(&xml, tag).first().copied().unwrap_or(a4);
@@ -124,11 +127,11 @@ impl Scanner {
         let made = self.send("POST", "/eSCL/ScanJobs", &body)?;
         match made.status {
             201 => {}
-            503 => return Err("Scanner sedang sibuk. Tunggu sebentar lalu coba lagi.".into()),
-            409 => return Err("Scanner menolak pengaturan pindai ini. Coba resolusi atau ukuran lain.".into()),
-            n => return Err(format!("Scanner menolak permintaan (HTTP {n}). Matikan lalu nyalakan printer, kemudian coba lagi.")),
+            503 => return Err(tr("The scanner is busy. Wait a moment and try again.", "Scanner sedang sibuk. Tunggu sebentar lalu coba lagi.").into()),
+            409 => return Err(tr("The scanner rejected these settings. Try another resolution or size.", "Scanner menolak pengaturan pindai ini. Coba resolusi atau ukuran lain.").into()),
+            n => return Err(tf!("The scanner rejected the request (HTTP {n}). Turn the printer off and on, then try again.", "Scanner menolak permintaan (HTTP {n}). Matikan lalu nyalakan printer, kemudian coba lagi.")),
         }
-        let job = made.location.as_deref().and_then(job_path).ok_or("Scanner memberi jawaban yang tidak dikenal. Matikan lalu nyalakan printer, kemudian coba lagi.")?;
+        let job = made.location.as_deref().and_then(job_path).ok_or(tr("The scanner sent an unknown reply. Turn the printer off and on, then try again.", "Scanner memberi jawaban yang tidak dikenal. Matikan lalu nyalakan printer, kemudian coba lagi."))?;
         let page = self.fetch(&job, dpi, cancel);
         if !matches!(page, Ok(Some(_))) {
             // supaya scanner tidak tertinggal sibuk; job yang sudah selesai menjawab 404
@@ -165,21 +168,21 @@ impl Scanner {
                 return Ok(None);
             }
             if start.elapsed() > page_limit(dpi) {
-                return Err("Scanner tidak mengirim halaman. Cek pesan di printer, lalu pindai ulang.".into());
+                return Err(tr("The scanner didn't send the page. Check for a message on the printer, then scan again.", "Scanner tidak mengirim halaman. Cek pesan di printer, lalu pindai ulang.").into());
             }
             let r = match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(r) => r.map_err(|e| self.lost(e))?,
                 Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Err("Pemindaian terhenti. Pindai ulang halaman ini.".into()),
+                Err(RecvTimeoutError::Disconnected) => return Err(tr("Scanning stopped. Scan this page again.", "Pemindaian terhenti. Pindai ulang halaman ini.").into()),
             };
             match r.status {
                 503 => {}
                 200 => {
-                    let (w, h, parts) = sof(&r.body).ok_or("Hasil pindai rusak. Pindai ulang halaman ini.")?;
+                    let (w, h, parts) = sof(&r.body).ok_or(tr("The scan is damaged. Scan this page again.", "Hasil pindai rusak. Pindai ulang halaman ini."))?;
                     return Ok(Some(Page { jpeg: Arc::new(r.body), px: (w, h), dpi, gray: parts == 1, turn: 0, edge: None, whole: false, found: false }));
                 }
-                404 | 410 => return Err("Scanner membatalkan pemindaian sebelum halaman jadi. Pindai ulang.".into()),
-                n => return Err(format!("Scanner gagal memindai (HTTP {n}). Cek pesan di printer, lalu pindai ulang.")),
+                404 | 410 => return Err(tr("The scanner cancelled before the page was done. Scan again.", "Scanner membatalkan pemindaian sebelum halaman jadi. Pindai ulang.").into()),
+                n => return Err(tf!("The scanner failed (HTTP {n}). Check for a message on the printer, then scan again.", "Scanner gagal memindai (HTTP {n}). Cek pesan di printer, lalu pindai ulang.")),
             }
         }
     }
@@ -189,7 +192,7 @@ impl Scanner {
     }
 
     fn lost(&self, e: io::Error) -> String {
-        format!("Printer di {} tidak menjawab. Pastikan menyala dan satu Wi-Fi. ({e})", self.host)
+        tf!("The printer at {} isn't responding. Check that it is on and on the same Wi-Fi. ({e})", "Printer di {} tidak menjawab. Pastikan menyala dan satu Wi-Fi. ({e})"; self.host)
     }
 }
 
@@ -246,7 +249,7 @@ fn sof(j: &[u8]) -> Option<(u32, u32, u8)> {
 
 fn decode(jpeg: &[u8]) -> Res<RgbImage> {
     let img = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg);
-    Ok(img.map_err(|e| format!("Hasil pindai tidak bisa dibaca. Pindai ulang halaman ini. ({e})"))?.to_rgb8())
+    Ok(img.map_err(|e| tf!("The scan can't be read. Scan this page again. ({e})", "Hasil pindai tidak bisa dibaca. Pindai ulang halaman ini. ({e})"))?.to_rgb8())
 }
 
 /// Cari kertas (mode auto), buang pita ujung kaca, dan jadikan abu-abu bila diminta.
@@ -270,7 +273,7 @@ fn finish(mut p: Page, s: &Setup, reach: (bool, bool)) -> Res<Page> {
             }
         }
         let mut jpeg = vec![];
-        JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&gray).map_err(|e| format!("Hasil pindai tidak bisa dijadikan abu-abu. Pindai ulang halaman ini. ({e})"))?;
+        JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&gray).map_err(|e| tf!("The scan couldn't be converted to gray. Scan this page again. ({e})", "Hasil pindai tidak bisa dijadikan abu-abu. Pindai ulang halaman ini. ({e})"))?;
         (p.jpeg, p.gray) = (Arc::new(jpeg), true);
     }
     Ok(p)
@@ -534,7 +537,7 @@ mod tests {
     fn scanner_sibuk_diberitahukan() {
         let (s, _) = fake(503, false);
         let e = s.page(&SETUP, &AtomicBool::new(false)).err().unwrap();
-        assert!(e.contains("sedang sibuk"), "{e}");
+        assert!(e.contains("busy"), "{e}");
     }
 
     #[test]
@@ -577,7 +580,7 @@ mod tests {
     fn pdf_bisa_dibuka_lagi() {
         let page = |w: u32, h: u32, gray: bool, turn: u8| Page { jpeg: Arc::new(jpeg(w, h, gray)), px: (w, h), dpi: 100, gray, turn, edge: None, whole: false, found: false };
         let pages = [page(400, 600, true, 0), page(500, 300, false, 1)];
-        let path = std::env::temp_dir().join(format!("cetakpas_pindai_{}.pdf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("fitprint_pindai_{}.pdf", std::process::id()));
         std::fs::write(&path, pdf(&pages)).unwrap();
         let d = Doc::open(&path).unwrap();
         let _ = std::fs::remove_file(&path);
@@ -699,7 +702,7 @@ mod tests {
         let mut jpeg = vec![];
         JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
         let page = Page { jpeg: Arc::new(jpeg), px: img.dimensions(), dpi: 100, gray: false, turn: 1, edge: Some([x, y, w, h]), whole: false, found: true };
-        let path = std::env::temp_dir().join(format!("cetakpas_potong_{}.pdf", std::process::id()));
+        let path = std::env::temp_dir().join(format!("fitprint_potong_{}.pdf", std::process::id()));
         std::fs::write(&path, pdf(std::slice::from_ref(&page))).unwrap();
         let d = Doc::open(&path).unwrap();
         let _ = std::fs::remove_file(&path);
@@ -717,11 +720,11 @@ mod tests {
         assert_eq!(black, 0);
     }
 
-    /// Cek gambar pindaian asli: CETAKPAS_GAMBAR="a.jpg;150;b.jpg;300" cargo test cek_gambar -- --ignored --nocapture
+    /// Cek gambar pindaian asli: FITPRINT_GAMBAR="a.jpg;150;b.jpg;300" cargo test cek_gambar -- --ignored --nocapture
     #[test]
     #[ignore]
     fn cek_gambar() {
-        let list = std::env::var("CETAKPAS_GAMBAR").expect("isi CETAKPAS_GAMBAR");
+        let list = std::env::var("FITPRINT_GAMBAR").expect("isi FITPRINT_GAMBAR");
         for c in list.split(';').collect::<Vec<_>>().chunks(2) {
             let (img, dpi) = (decode(&std::fs::read(c[0]).unwrap()).unwrap(), c[1].parse().unwrap());
             let start = Instant::now();
@@ -741,16 +744,16 @@ mod tests {
         }
     }
 
-    /// Memindai sungguhan: CETAKPAS_HOST=ip cargo test pindai_asli -- --ignored --nocapture
+    /// Memindai sungguhan: FITPRINT_HOST=ip cargo test pindai_asli -- --ignored --nocapture
     #[test]
     #[ignore]
     fn pindai_asli() {
-        let s = Scanner { host: std::env::var("CETAKPAS_HOST").expect("isi CETAKPAS_HOST") };
+        let s = Scanner { host: std::env::var("FITPRINT_HOST").expect("isi FITPRINT_HOST") };
         let start = Instant::now();
-        let dpi = std::env::var("CETAKPAS_DPI").map_or(150, |d| d.parse().unwrap());
+        let dpi = std::env::var("FITPRINT_DPI").map_or(150, |d| d.parse().unwrap());
         let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi, auto: true }, &AtomicBool::new(false)).unwrap().unwrap();
         let took = start.elapsed();
-        let path = std::env::temp_dir().join("cetakpas_pindai_asli.pdf");
+        let path = std::env::temp_dir().join("fitprint_pindai_asli.pdf");
         std::fs::write(&path, pdf(std::slice::from_ref(&p))).unwrap();
         println!("{} | {:?} px, {} dpi, gray {}, {} byte | {took:.1?}", path.display(), p.px, p.dpi, p.gray, p.jpeg.len());
         println!("kertas ditemukan {}: {:?} px = {:?} mm", p.found, p.edge, p.size());

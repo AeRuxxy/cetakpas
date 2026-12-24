@@ -1,4 +1,4 @@
-# Desain CetakPas
+# Desain FitPrint (dulu CetakPas)
 
 Mencatat arah yang sudah dipakai aplikasi. Nilai pastinya ada di `src/style.rs`; kalau berbeda, kode yang benar.
 
@@ -55,4 +55,4 @@ Hanya warna tombol dan ubin yang memudar sekitar 0,12 detik saat disentuh, supay
 - Pratinjau sama dengan cetakan, termasuk mode hitam-putih.
 - Kontrol yang terkunci menyebutkan alasannya di dekatnya.
 - Pesan gangguan menyebut apa yang terjadi dan langkah berikutnya.
-- Bahasa Indonesia sehari-hari, tanpa emoji dan istilah teknis printer.
+- Dua bahasa: Inggris bawaannya, Indonesia bisa dipilih di menu. Keduanya bahasa sehari-hari, tanpa emoji dan istilah teknis printer. Kedua teks ditulis berdampingan lewat `tr` dan `tf!` di `src/lang.rs`.

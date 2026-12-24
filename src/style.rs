@@ -1,4 +1,5 @@
 //! Warna, huruf, dan kontrol. Arah desainnya ada di DESIGN.md.
+use crate::lang::tr;
 use eframe::egui::*;
 
 const fn c(v: u32) -> Color32 {
@@ -332,10 +333,10 @@ pub fn label(ui: &mut Ui, text: impl Into<String>, font: FontId, color: Color32)
     ui.add(Label::new(RichText::new(text).font(font).color(color)).truncate())
 }
 
-/// 182.0 -> "182", 12.7 -> "12,7"
+/// 182.0 -> "182", 12.7 -> "12.7" atau "12,7"
 pub fn mm(v: f32) -> String {
     let r = (v * 10.0).round() / 10.0;
-    if r.fract() == 0.0 { format!("{r:.0}") } else { format!("{r:.1}").replace('.', ",") }
+    if r.fract() == 0.0 { format!("{r:.0}") } else { format!("{r:.1}").replace('.', tr(".", ",")) }
 }
 
 #[cfg(test)]

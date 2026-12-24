@@ -1,6 +1,7 @@
 use crate::{
     doc::Scale,
     ipp::{Caps, Media, Printer},
+    lang::{count, indonesian, pages as pages_of, set_indonesian, tf, tr},
     scan_view::{Busy, ScanView},
     style::*,
     worker::{self, Check, Msg, Order, Out, Parity, Running, View},
@@ -22,6 +23,9 @@ enum Mode {
     Scan,
 }
 
+/// Teks Inggris dan Indonesia; dipilih saat digambar supaya ikut berganti bahasa.
+type Text = (&'static str, &'static str);
+
 enum Link {
     Searching,
     Connecting,
@@ -29,7 +33,7 @@ enum Link {
     /// Tadinya terhubung, sekarang tidak menjawab; dicoba lagi berkala
     Lost(Caps),
     /// Judul, langkah berikutnya
-    Offline(&'static str, &'static str),
+    Offline(Text, Text),
 }
 
 struct Job {
@@ -90,8 +94,8 @@ pub struct App {
     scan: ScanView,
 }
 
-fn config() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("CetakPas").join("config.txt"))
+fn config(folder: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(folder).join("config.txt"))
 }
 
 /// Lebar kartu setelan dan isinya.
@@ -100,7 +104,8 @@ pub const INNER: f32 = CARD - 26.0;
 /// Isi baris di samping label.
 pub const FIELD: f32 = INNER - 94.0;
 
-const THEMES: [(ThemePreference, &str); 3] = [(ThemePreference::System, "Ikuti Windows"), (ThemePreference::Light, "Terang"), (ThemePreference::Dark, "Gelap")];
+/// Tema, nama Indonesianya (juga kunci di config.txt, jangan diubah), dan nama Inggrisnya.
+const THEMES: [(ThemePreference, &str, &str); 3] = [(ThemePreference::System, "Ikuti Windows", "Match Windows"), (ThemePreference::Light, "Terang", "Light"), (ThemePreference::Dark, "Gelap", "Dark")];
 
 /// Kertas milik pengguna: nama, ukuran, jenis, kualitas.
 const PAPERS: [(&str, &str, &str, i32); 3] = [
@@ -125,31 +130,37 @@ fn verdict(pages: &[usize], checked: &[Option<[bool; 4]>]) -> (String, Vec<usize
     let done = p.iter().filter(|i| of(i).is_some()).count();
     let text = if !bad.is_empty() {
         let few = bad.iter().take(4).map(|i| (i + 1).to_string()).collect::<Vec<_>>().join(", ");
-        let more = if bad.len() > 4 { format!(" dan {} lainnya", bad.len() - 4) } else { String::new() };
-        format!("halaman {few}{more} terpotong")
+        let more = if bad.len() > 4 { tf!(" and {} more", " dan {} lainnya"; bad.len() - 4) } else { String::new() };
+        let word = if bad.len() == 1 { "page" } else { "pages" };
+        if indonesian() { format!("halaman {few}{more} terpotong") } else { format!("{word} {few}{more} cut off") }
     } else if done < p.len() {
-        format!("memeriksa {done} dari {} halaman", p.len())
+        tf!("checking {done} of {}", "memeriksa {done} dari {}"; pages_of(p.len()))
     } else {
-        "semua halaman muat".into()
+        tr("all pages fit", "semua halaman muat").into()
     };
     (text, bad)
 }
 
 fn theme_name(t: ThemePreference) -> &'static str {
+    let t = THEMES.iter().find(|x| x.0 == t).unwrap();
+    tr(t.2, t.1)
+}
+
+fn theme_key(t: ThemePreference) -> &'static str {
     THEMES.iter().find(|x| x.0 == t).unwrap().1
 }
 
 fn kind_label(k: &str) -> &str {
     match k {
-        "stationery" => "HVS biasa",
-        "stationery-lightweight" => "HVS tipis",
-        "photographic-glossy" => "Foto glossy",
-        "com.hp-photographic-inkjet" => "Foto inkjet HP",
-        "com.hp-matte-presentation" => "Presentasi matte HP",
-        "com.hp-matte-brochure" => "Brosur matte HP",
-        "com.hp-matte-inkjet" => "Inkjet matte HP",
-        "com.hp-specialty-glossy" => "Glossy khusus HP",
-        "com.hp-specialty-glossy-inkjet" => "Inkjet glossy HP",
+        "stationery" => tr("Plain paper", "HVS biasa"),
+        "stationery-lightweight" => tr("Thin plain paper", "HVS tipis"),
+        "photographic-glossy" => tr("Glossy photo", "Foto glossy"),
+        "com.hp-photographic-inkjet" => tr("HP inkjet photo", "Foto inkjet HP"),
+        "com.hp-matte-presentation" => tr("HP matte presentation", "Presentasi matte HP"),
+        "com.hp-matte-brochure" => tr("HP matte brochure", "Brosur matte HP"),
+        "com.hp-matte-inkjet" => tr("HP matte inkjet", "Inkjet matte HP"),
+        "com.hp-specialty-glossy" => tr("HP specialty glossy", "Glossy khusus HP"),
+        "com.hp-specialty-glossy-inkjet" => tr("HP glossy inkjet", "Inkjet glossy HP"),
         other => other,
     }
 }
@@ -159,10 +170,12 @@ impl App {
         install(&cc.egui_ctx);
         let (tx, rx) = channel();
         let out = Out(tx, cc.egui_ctx.clone());
-        let saved = config().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+        // sampai 0.3.0 aplikasi ini bernama CetakPas; setelan lamanya tetap dibaca
+        let saved = ["FitPrint", "CetakPas"].into_iter().find_map(|f| std::fs::read_to_string(config(f)?).ok()).unwrap_or_default();
         let mut saved = saved.lines().map(str::to_string);
         let mut next = || saved.next().unwrap_or_default();
         let (host, known, key, theme) = (next(), next(), next(), next());
+        set_indonesian(next() == "id");
         let theme = THEMES.iter().find(|t| t.1 == theme).map_or(ThemePreference::Dark, |t| t.0);
         cc.egui_ctx.set_theme(theme);
         let mut a = App {
@@ -242,7 +255,7 @@ impl App {
     /// Nama berkas hanya disebut di layar cetak.
     fn retitle(&self) {
         let file = self.file.as_ref().filter(|_| self.mode == Mode::Print).and_then(|f| f.0.file_name());
-        let title = file.map_or("CetakPas".into(), |n| format!("CetakPas - {}", n.to_string_lossy()));
+        let title = file.map_or("FitPrint".into(), |n| format!("FitPrint - {}", n.to_string_lossy()));
         self.out.1.send_viewport_cmd(ViewportCommand::Title(title));
     }
 
@@ -262,7 +275,7 @@ impl App {
 
     fn pick(&mut self) {
         // dialog Windows punya putaran pesannya sendiri, jadi aman dipanggil di sini
-        if let Some(p) = rfd::FileDialog::new().set_title("Pilih berkas untuk dicetak").add_filter("Dokumen dan gambar", &["pdf", "png", "jpg", "jpeg"]).pick_file() {
+        if let Some(p) = rfd::FileDialog::new().set_title(tr("Choose a file to print", "Pilih berkas untuk dicetak")).add_filter(tr("Documents and images", "Dokumen dan gambar"), &["pdf", "png", "jpg", "jpeg"]).pick_file() {
             self.open(p);
         }
     }
@@ -271,7 +284,7 @@ impl App {
         if let Link::Online(c) | Link::Lost(c) = &self.link { Some(c) } else { None }
     }
 
-    /// Tanya kabar printer berkala, supaya "Siap" dan sisa tinta tidak basi.
+    /// Tanya kabar printer berkala, supaya tr("Ready", "Siap") dan sisa tinta tidak basi.
     fn pulse(&mut self, ctx: &Context) {
         if !self.idle() || self.waiting || !matches!(self.link, Link::Online(_) | Link::Lost(_)) {
             return;
@@ -300,9 +313,9 @@ impl App {
     }
 
     fn save(&self) {
-        if let Some(p) = config() {
+        if let Some(p) = config("FitPrint") {
             let _ = std::fs::create_dir_all(p.parent().unwrap());
-            let _ = std::fs::write(p, format!("{}\n{}\n{}\n{}\n", self.host, self.known, self.media.key, theme_name(self.theme)));
+            let _ = std::fs::write(p, format!("{}\n{}\n{}\n{}\n{}\n", self.host, self.known, self.media.key, theme_key(self.theme), tr("en", "id")));
         }
     }
 
@@ -317,11 +330,11 @@ impl App {
                     match same.or(only).cloned() {
                         Some((_, ip)) => self.connect(ip, true),
                         None if self.found.is_empty() => {
-                            self.link = Link::Offline("Printer tidak ditemukan", "Pastikan menyala dan satu Wi-Fi dengan laptop, lalu cari lagi");
+                            self.link = Link::Offline(("No printer found", "Printer tidak ditemukan"), ("Check that it is on and on the same Wi-Fi as this laptop, then search again", "Pastikan menyala dan satu Wi-Fi dengan laptop, lalu cari lagi"));
                             self.show_ip = true;
                         }
                         None => {
-                            self.link = Link::Offline("Pilih printer", "Ada lebih dari satu di Wi-Fi ini");
+                            self.link = Link::Offline(("Choose a printer", "Pilih printer"), ("There is more than one on this Wi-Fi", "Ada lebih dari satu di Wi-Fi ini"));
                             self.show_ip = true;
                         }
                     }
@@ -349,7 +362,7 @@ impl App {
                     Err(_) if !self.chosen => self.search(),
                     Err(e) => {
                         self.error = Some(e);
-                        self.link = Link::Offline("Tidak terhubung", "");
+                        self.link = Link::Offline(("Not connected", "Tidak terhubung"), ("", ""));
                         self.show_ip = true;
                     }
                 },
@@ -426,8 +439,8 @@ impl App {
                     self.job = None;
                     self.asked = Instant::now();
                     match r {
-                        Ok(true) => self.note = Some(("Selesai mencetak.".into(), self.settings())),
-                        Ok(false) => self.note = Some(("Cetakan dibatalkan.".into(), self.settings())),
+                        Ok(true) => self.note = Some((tr("Finished printing.", "Selesai mencetak.").into(), self.settings())),
+                        Ok(false) => self.note = Some((tr("Printing cancelled.", "Cetakan dibatalkan.").into(), self.settings())),
                         Err(e) => self.error = Some(e),
                     }
                 }
@@ -463,10 +476,10 @@ impl App {
 
     fn custom_media(&self) -> Result<Media, String> {
         let n = |s: &str| s.trim().replace(',', ".").parse::<f32>().ok().filter(|v| v.is_finite());
-        let (a, b, c, d) = self.caps().and_then(|c| c.custom).ok_or("Printer ini tidak menerima ukuran khusus")?;
+        let (a, b, c, d) = self.caps().and_then(|c| c.custom).ok_or(tr("This printer doesn't accept custom sizes", "Printer ini tidak menerima ukuran khusus"))?;
         match (n(&self.cw), n(&self.ch)) {
             (Some(w), Some(h)) if (a..=c).contains(&w) && (b..=d).contains(&h) => Ok(Media::custom(w, h)),
-            _ => Err(format!("Lebar {} - {} mm, tinggi {} - {} mm", mm(a.ceil()), mm(c.floor()), mm(b.ceil()), mm(d.floor()))),
+            _ => Err(tf!("Width {} - {} mm, height {} - {} mm", "Lebar {} - {} mm, tinggi {} - {} mm"; mm(a.ceil()), mm(c.floor()), mm(b.ceil()), mm(d.floor()))),
         }
     }
 
@@ -480,14 +493,14 @@ impl App {
 
     /// Titik, nama, keadaan singkat, dan keadaan lengkap dengan petunjuknya.
     fn status(&self, pl: &Pal) -> (Color32, String, &'static str, &'static str) {
-        let busy = if self.job.is_some() { "Sedang mencetak" } else { "Sedang memindai" };
+        let busy = if self.job.is_some() { tr("Printing", "Sedang mencetak") } else { tr("Scanning", "Sedang memindai") };
         match &self.link {
-            Link::Online(c) if self.idle() => (pl.ok, c.name.clone(), "Siap", "Siap"),
+            Link::Online(c) if self.idle() => (pl.ok, c.name.clone(), tr("Ready", "Siap"), tr("Ready", "Siap")),
             Link::Online(c) => (pl.accent, c.name.clone(), busy, busy),
-            Link::Lost(c) => (pl.err, c.name.clone(), "Tidak menjawab", "Tidak menjawab. Pastikan menyala dan satu Wi-Fi; dicoba lagi otomatis"),
-            Link::Searching => (pl.border, "Mencari printer di Wi-Fi".into(), "", "Bisa sampai 40 detik"),
-            Link::Connecting => (pl.border, format!("Menghubungi {}", self.host), "", ""),
-            Link::Offline(t, hint) => (pl.err, t.to_string(), "", hint),
+            Link::Lost(c) => (pl.err, c.name.clone(), tr("Not responding", "Tidak menjawab"), tr("Not responding. Check that it is on and on the same Wi-Fi; retrying automatically", "Tidak menjawab. Pastikan menyala dan satu Wi-Fi; dicoba lagi otomatis")),
+            Link::Searching => (pl.border, tr("Looking for printers on Wi-Fi", "Mencari printer di Wi-Fi").into(), "", tr("This can take up to 40 seconds", "Bisa sampai 40 detik")),
+            Link::Connecting => (pl.border, tf!("Connecting to {}", "Menghubungi {}"; self.host), "", ""),
+            Link::Offline(t, hint) => (pl.err, tr(t.0, t.1).to_string(), "", tr(hint.0, hint.1)),
         }
     }
 
@@ -503,15 +516,18 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
                 logo(ui.painter(), r);
                 ui.add_space(2.0);
-                label(ui, "CetakPas", semi(20.0), pl.text);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.themes(ui));
+                label(ui, "FitPrint", semi(20.0), pl.text);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.themes(ui);
+                    self.languages(ui);
+                });
                 return;
             }
             if back(ui, self.idle()).clicked() {
                 self.go(Mode::Menu);
             }
             ui.add_space(8.0);
-            label(ui, if self.mode == Mode::Print { "Cetak berkas" } else { "Pindai ke PDF" }, semi(20.0), pl.text);
+            label(ui, if self.mode == Mode::Print { tr("Print a file", "Cetak berkas") } else { tr("Scan to PDF", "Pindai ke PDF") }, semi(20.0), pl.text);
             ui.add_space(16.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 self.compact_status(ui);
@@ -526,17 +542,36 @@ impl App {
         });
     }
 
+    fn languages(&mut self, ui: &mut Ui) {
+        const NAMES: [&str; 2] = ["English", "Bahasa Indonesia"];
+        let old = indonesian();
+        let mut id = old;
+        let box_ = dropdown("bahasa", 148.0, NAMES[old as usize].into()).show_ui(ui, |ui| {
+            for on in [false, true] {
+                ui.selectable_value(&mut id, on, NAMES[on as usize]);
+            }
+        });
+        name(&box_.response.on_hover_text("Language / Bahasa"), "Language / Bahasa");
+        if id != old {
+            set_indonesian(id);
+            // pesan yang sudah tersusun masih dalam bahasa lama
+            self.error = None;
+            self.note = None;
+            self.save();
+        }
+    }
+
     fn themes(&mut self, ui: &mut Ui) {
         let old = self.theme;
         // tidak bergaris: ini setelan kecil, bukan pilihan utama di menu
         let w = &mut ui.visuals_mut().widgets;
         (w.inactive.bg_stroke, w.inactive.weak_bg_fill) = (Stroke::NONE, Color32::TRANSPARENT);
         let box_ = dropdown("tema", 132.0, theme_name(old).into()).show_ui(ui, |ui| {
-            for (t, n) in THEMES {
-                ui.selectable_value(&mut self.theme, t, n);
+            for (t, ..) in THEMES {
+                ui.selectable_value(&mut self.theme, t, theme_name(t));
             }
         });
-        name(&box_.response.on_hover_text("Tema tampilan"), "Tema");
+        name(&box_.response.on_hover_text(tr("App theme", "Tema tampilan")), tr("Theme", "Tema"));
         if self.theme != old {
             ui.ctx().set_theme(self.theme);
             self.save();
@@ -568,8 +603,8 @@ impl App {
             resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
             return;
         }
-        resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, format!("Ganti printer. {text}")));
-        let tip = if hint.is_empty() { "Ganti printer".into() } else { format!("{hint}. Ganti printer") };
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, tf!("Change printer. {text}", "Ganti printer. {text}")));
+        let tip = if hint.is_empty() { tr("Change printer", "Ganti printer").into() } else { tf!("{hint}. Change printer", "{hint}. Ganti printer") };
         let resp = resp.on_hover_text(tip);
         if on && resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.go(Mode::Menu);
@@ -604,7 +639,7 @@ impl App {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 20.0;
-                    if button(ui, "Ganti printer", 124.0, 36.0, if self.show_ip { Kind::Picked } else { Kind::Plain }, idle).clicked() {
+                    if button(ui, tr("Change printer", "Ganti printer"), 124.0, 36.0, if self.show_ip { Kind::Picked } else { Kind::Plain }, idle).clicked() {
                         self.show_ip = !self.show_ip;
                     }
                     if !inks.is_empty() {
@@ -628,41 +663,41 @@ impl App {
         let pl = pal(ui);
         let idle = self.idle();
         ui.horizontal_wrapped(|ui| {
-            if button(ui, "Cari di Wi-Fi", 0.0, 36.0, Kind::Plain, idle && !matches!(self.link, Link::Searching | Link::Connecting)).clicked() {
+            if button(ui, tr("Search Wi-Fi", "Cari di Wi-Fi"), 0.0, 36.0, Kind::Plain, idle && !matches!(self.link, Link::Searching | Link::Connecting)).clicked() {
                 self.error = None;
                 self.search();
             }
             if self.found.len() > 1 && idle {
                 let mut go = None;
-                let list = dropdown("printer", 180.0, "Pilih printer".into()).show_ui(ui, |ui| {
+                let list = dropdown("printer", 180.0, tr("Choose a printer", "Pilih printer").into()).show_ui(ui, |ui| {
                     for (n, ip) in &self.found {
                         if ui.selectable_label(*ip == self.host, n).clicked() {
                             go = Some(ip.clone());
                         }
                     }
                 });
-                name(&list.response, "Pilih printer");
+                name(&list.response, tr("Choose a printer", "Pilih printer"));
                 if let Some(ip) = go {
                     self.error = None;
                     self.connect(ip, true);
                 }
             }
             ui.add_space(8.0);
-            let hint = label(ui, "atau alamat IP", reg(14.0), pl.text2);
+            let hint = label(ui, tr("or IP address", "atau alamat IP"), reg(14.0), pl.text2);
             let e = ui.add(field(&mut self.ip, "192.168.1.25", 140.0, pl.muted)).labelled_by(hint.id);
             let enter = e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             let ready = idle && !matches!(self.link, Link::Connecting);
-            if (button(ui, "Hubungkan", 0.0, 36.0, Kind::Plain, ready).clicked() || enter) && ready {
+            if (button(ui, tr("Connect", "Hubungkan"), 0.0, 36.0, Kind::Plain, ready).clicked() || enter) && ready {
                 match self.ip.trim().parse::<std::net::Ipv4Addr>() {
                     Ok(ip) => {
                         self.error = None;
                         self.connect(ip.to_string(), true);
                     }
-                    Err(_) => self.error = Some("Alamat IP tidak valid. Tulis empat angka seperti 192.168.1.25".into()),
+                    Err(_) => self.error = Some(tr("That IP address isn't valid. Enter four numbers, like 192.168.1.25", "Alamat IP tidak valid. Tulis empat angka seperti 192.168.1.25").into()),
                 }
             }
         });
-        label(ui, "Alamatnya ada di info jaringan printer", reg(12.5), pl.muted);
+        label(ui, tr("You can find the address in the printer's network info", "Alamatnya ada di info jaringan printer"), reg(12.5), pl.muted);
     }
 
     fn menu(&mut self, ui: &mut Ui) {
@@ -700,20 +735,20 @@ impl App {
         let half = (w - 12.0) / 2.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            if tile(ui, vec2(half, high), "Cetak berkas", "PDF, PNG, atau JPG ke semua ukuran kertas printer", pl.text2, print_art).clicked() {
+            if tile(ui, vec2(half, high), tr("Print a file", "Cetak berkas"), tr("PDF, PNG or JPG on any paper size your printer supports", "PDF, PNG, atau JPG ke semua ukuran kertas printer"), pl.text2, print_art).clicked() {
                 self.go(Mode::Print);
             }
-            let (sub, ink) = unsaved.as_deref().map_or(("Kertas di kaca scanner menjadi satu berkas PDF", pl.text2), |t| (t, pl.warn_ink));
-            if tile(ui, vec2(half, high), "Pindai ke PDF", sub, ink, scan_art).clicked() {
+            let (sub, ink) = unsaved.as_deref().map_or((tr("Turn paper on the scanner glass into one PDF", "Kertas di kaca scanner menjadi satu berkas PDF"), pl.text2), |t| (t, pl.warn_ink));
+            if tile(ui, vec2(half, high), tr("Scan to PDF", "Pindai ke PDF"), sub, ink, scan_art).clicked() {
                 self.go(Mode::Scan);
             }
         });
         ui.add_space(4.0);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new(if drag { "Lepaskan untuk membuka" } else { "Atau tarik berkas ke jendela ini untuk mencetaknya." }).font(reg(14.0)).color(pl.text2));
+            ui.label(RichText::new(if drag { tr("Drop to open", "Lepaskan untuk membuka") } else { tr("Or drag a file into this window to print it.", "Atau tarik berkas ke jendela ini untuk mencetaknya.") }).font(reg(14.0)).color(pl.text2));
             if let Some(e) = self.error.clone() {
                 ui.add(Label::new(RichText::new(e).font(reg(14.0)).color(pl.err_ink)).wrap());
-                if button(ui, "Tutup", 0.0, 36.0, Kind::Plain, true).clicked() {
+                if button(ui, tr("Close", "Tutup"), 0.0, 36.0, Kind::Plain, true).clicked() {
                     self.error = None;
                 }
             }
@@ -735,7 +770,7 @@ impl App {
                 let r = Rect::from_min_max(pos2(a.inner_rect.left(), a.inner_rect.bottom() - 40.0), pos2(a.inner_rect.left() + CARD, a.inner_rect.bottom() + 8.0));
                 ui.painter().rect_filled(r, 0.0, pl.panel);
                 let mut u = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_size(r.min + vec2(0.0, 4.0), vec2(CARD, 36.0))));
-                self.down = button(&mut u, "Setelan lainnya di bawah", CARD, 36.0, Kind::Plain, true).clicked();
+                self.down = button(&mut u, tr("More settings below", "Setelan lainnya di bawah"), CARD, 36.0, Kind::Plain, true).clicked();
             }
         });
         egui::CentralPanel::default().frame(stage_frame(pl)).show(ui, |ui| self.stage(ui));
@@ -743,32 +778,32 @@ impl App {
 
     fn rail(&mut self, ui: &mut Ui) {
         let pl = pal(ui);
-        section(ui, "Berkas", |ui| {
+        section(ui, tr("File", "Berkas"), |ui| {
             if let Some((p, s)) = &self.file {
                 let (name, n) = (p.file_name().unwrap_or_default().to_string_lossy().into_owned(), s.len());
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if button(ui, "Ganti", 0.0, 36.0, Kind::Plain, true).clicked() {
+                        if button(ui, tr("Change", "Ganti"), 0.0, 36.0, Kind::Plain, true).clicked() {
                             self.pick();
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(format!("{n} hlm")).font(reg(12.5)).color(pl.muted));
+                                ui.label(RichText::new(count(n, "page", "pages", "hlm")).font(reg(12.5)).color(pl.muted));
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| label(ui, &name, reg(14.0), pl.text).on_hover_text(&name));
                             });
                         });
                     });
                 });
-            } else if button(ui, "Buka PDF, PNG, atau JPG", INNER, 36.0, Kind::Plain, true).clicked() {
+            } else if button(ui, tr("Open a PDF, PNG or JPG", "Buka PDF, PNG, atau JPG"), INNER, 36.0, Kind::Plain, true).clicked() {
                 self.pick();
             }
         });
-        section(ui, "Kertas", |ui| {
+        section(ui, tr("Paper", "Kertas"), |ui| {
             let caps = self.caps().cloned();
             let now = PAPERS.iter().position(|p| !self.custom && p.1 == self.media.key && p.2 == self.kind && p.3 == self.quality);
             let mut pick = now;
             let items: Vec<_> = PAPERS.iter().enumerate().map(|(i, p)| (Some(i), p.0)).collect();
-            segments(ui, "Kertas", INNER, &mut pick, &items);
+            segments(ui, tr("Paper", "Kertas"), INNER, &mut pick, &items);
             if let (true, Some(i)) = (pick != now, pick) {
                 let (_, size, kind, quality) = PAPERS[i];
                 // sebelum printer terhubung, dukungannya belum bisa dicek; receive() mencocokkannya nanti
@@ -783,18 +818,18 @@ impl App {
                     self.duplex &= kind != "photographic-glossy";
                     self.save();
                 } else {
-                    self.error = Some("Printer ini tidak mendukung kertas tersebut.".into());
+                    self.error = Some(tr("This printer doesn't support that paper.", "Printer ini tidak mendukung kertas tersebut.").into());
                 }
             }
-            row(ui, "Ukuran kertas", |ui, id| {
-                let shown = if self.custom { "Ukuran khusus".to_string() } else { media_text(&self.media) };
+            row(ui, tr("Paper size", "Ukuran kertas"), |ui, id| {
+                let shown = if self.custom { tr("Custom size", "Ukuran khusus").to_string() } else { media_text(&self.media) };
                 dropdown("kertas", FIELD, shown).show_ui(ui, |ui| {
                     if caps.is_none() {
-                        ui.label("Daftar muncul setelah printer terhubung");
+                        ui.label(tr("The list appears once the printer is connected", "Daftar muncul setelah printer terhubung"));
                         return;
                     }
                     // dokumen dulu, karena daftar dari printer mencampur kertas, foto, dan amplop
-                    for (g, head) in ["Dokumen", "Foto", "Amplop dan kartu"].into_iter().enumerate() {
+                    for (g, head) in [tr("Documents", "Dokumen"), tr("Photo", "Foto"), tr("Envelopes and cards", "Amplop dan kartu")].into_iter().enumerate() {
                         ui.label(RichText::new(head).font(reg(12.5)).color(pl.muted));
                         for m in caps.iter().flat_map(|c| &c.media).filter(|m| group(m) == g) {
                             if ui.selectable_label(!self.custom && *m == self.media, media_text(m)).clicked() {
@@ -803,7 +838,7 @@ impl App {
                                 self.save();
                             }
                         }
-                        if g == 0 && caps.as_ref().is_some_and(|c| c.custom.is_some()) && ui.selectable_label(self.custom, "Ukuran khusus").clicked() {
+                        if g == 0 && caps.as_ref().is_some_and(|c| c.custom.is_some()) && ui.selectable_label(self.custom, tr("Custom size", "Ukuran khusus")).clicked() {
                             self.custom = true;
                         }
                     }
@@ -812,9 +847,9 @@ impl App {
             if self.custom {
                 let mut e = None;
                 row(ui, "", |ui, _id| {
-                    name(&ui.add(field(&mut self.cw, "Lebar", 68.0, pl.muted)), "Lebar");
+                    name(&ui.add(field(&mut self.cw, tr("Width", "Lebar"), 68.0, pl.muted)), tr("Width", "Lebar"));
                     ui.label("x");
-                    name(&ui.add(field(&mut self.ch, "Tinggi", 68.0, pl.muted)), "Tinggi");
+                    name(&ui.add(field(&mut self.ch, tr("Height", "Tinggi"), 68.0, pl.muted)), tr("Height", "Tinggi"));
                     ui.label("mm");
                 });
                 match self.custom_media() {
@@ -825,10 +860,10 @@ impl App {
                     ui.label(RichText::new(e).font(reg(12.5)).color(pl.err_ink));
                 }
             }
-            row(ui, "Jenis kertas", |ui, id| {
+            row(ui, tr("Paper type", "Jenis kertas"), |ui, id| {
                 dropdown("jenis", FIELD, kind_label(&self.kind).into()).show_ui(ui, |ui| {
                     if caps.is_none() {
-                        ui.label("Daftar muncul setelah printer terhubung");
+                        ui.label(tr("The list appears once the printer is connected", "Daftar muncul setelah printer terhubung"));
                     }
                     for k in caps.iter().flat_map(|c| &c.types) {
                         if ui.selectable_label(*k == self.kind, kind_label(k)).clicked() {
@@ -838,58 +873,58 @@ impl App {
                 }).response.labelled_by(id);
             });
         });
-        section(ui, "Tata letak", |ui| {
-            segments(ui, "Tata letak", INNER, &mut self.scale, &[(Scale::Actual, "Ukuran asli 100%"), (Scale::Fit, "Paskan"), (Scale::Fill, "Penuhi")]);
-            row(ui, "Halaman", |ui, _id| {
-                segments(ui, "Halaman", FIELD, &mut self.parity, &[(Parity::All, "Semua"), (Parity::Odd, "Ganjil"), (Parity::Even, "Genap")]);
+        section(ui, tr("Layout", "Tata letak"), |ui| {
+            segments(ui, tr("Layout", "Tata letak"), INNER, &mut self.scale, &[(Scale::Actual, tr("Actual size 100%", "Ukuran asli 100%")), (Scale::Fit, tr("Fit", "Paskan")), (Scale::Fill, tr("Fill", "Penuhi"))]);
+            row(ui, tr("Pages", "Halaman"), |ui, _id| {
+                segments(ui, tr("Pages", "Halaman"), FIELD, &mut self.parity, &[(Parity::All, tr("All", "Semua")), (Parity::Odd, tr("Odd", "Ganjil")), (Parity::Even, tr("Even", "Genap"))]);
             });
-            row(ui, "Rentang", |ui, id| {
-                ui.add(field(&mut self.range, "semua, mis. 1-3,5", FIELD, pl.muted)).labelled_by(id);
+            row(ui, tr("Range", "Rentang"), |ui, id| {
+                ui.add(field(&mut self.range, tr("all, e.g. 1-3,5", "semua, mis. 1-3,5"), FIELD, pl.muted)).labelled_by(id);
             });
             if self.file.is_some() {
                 if let Err(e) = self.pages() {
                     ui.label(RichText::new(e).font(reg(12.5)).color(pl.err_ink));
                 }
             }
-            row(ui, "Salinan", |ui, _id| {
+            row(ui, tr("Copies", "Salinan"), |ui, _id| {
                 Frame::new().fill(pl.raised).stroke(Stroke::new(1.0, pl.border)).corner_radius(R).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        if icon_button(ui, Icon::Minus, "Kurangi salinan", self.copies > 1).clicked() {
+                        if icon_button(ui, Icon::Minus, tr("Fewer copies", "Kurangi salinan"), self.copies > 1).clicked() {
                             self.copies -= 1;
                         }
                         let w = &mut ui.visuals_mut().widgets;
                         for x in [&mut w.inactive, &mut w.hovered, &mut w.active] {
                             (x.bg_stroke, x.weak_bg_fill) = (Stroke::NONE, Color32::TRANSPARENT);
                         }
-                        name(&ui.add_sized([48.0, 34.0], DragValue::new(&mut self.copies).range(1..=99).speed(0.1)), "Jumlah salinan");
-                        if icon_button(ui, Icon::Plus, "Tambah salinan", self.copies < 99).clicked() {
+                        name(&ui.add_sized([48.0, 34.0], DragValue::new(&mut self.copies).range(1..=99).speed(0.1)), tr("Number of copies", "Jumlah salinan"));
+                        if icon_button(ui, Icon::Plus, tr("More copies", "Tambah salinan"), self.copies < 99).clicked() {
                             self.copies += 1;
                         }
                     });
                 });
             });
         });
-        section(ui, "Hasil cetak", |ui| {
-            row(ui, "Kualitas", |ui, _id| {
-                segments(ui, "Kualitas", FIELD, &mut self.quality, &[(3, "Draf"), (4, "Normal"), (5, "Terbaik")]);
+        section(ui, tr("Output", "Hasil cetak"), |ui| {
+            row(ui, tr("Quality", "Kualitas"), |ui, _id| {
+                segments(ui, tr("Quality", "Kualitas"), FIELD, &mut self.quality, &[(3, tr("Draft", "Draf")), (4, "Normal"), (5, tr("Best", "Terbaik"))]);
             });
             let has = self.caps().is_none_or(|c| c.gray);
-            row(ui, "Warna", |ui, _id| {
-                ui.add_enabled_ui(has, |ui| segments(ui, "Warna", FIELD, &mut self.gray, &[(false, "Berwarna"), (true, "Hitam-putih")]));
+            row(ui, tr("Color", "Warna"), |ui, _id| {
+                ui.add_enabled_ui(has, |ui| segments(ui, tr("Color", "Warna"), FIELD, &mut self.gray, &[(false, tr("Color", "Berwarna")), (true, tr("Black and white", "Hitam-putih"))]));
             });
             if !has {
-                ui.label(RichText::new("Printer ini tidak punya mode hitam-putih").font(reg(12.5)).color(pl.muted));
+                ui.label(RichText::new(tr("This printer has no black and white mode", "Printer ini tidak punya mode hitam-putih")).font(reg(12.5)).color(pl.muted));
             }
             let free = self.parity == Parity::All;
             let mut both = self.duplex();
-            row(ui, "Sisi cetak", |ui, _id| {
-                ui.add_enabled_ui(free, |ui| segments(ui, "Sisi cetak", FIELD, &mut both, &[(false, "Satu sisi"), (true, "Bolak-balik manual")]));
+            row(ui, tr("Sides", "Sisi cetak"), |ui, _id| {
+                ui.add_enabled_ui(free, |ui| segments(ui, tr("Sides", "Sisi cetak"), FIELD, &mut both, &[(false, tr("One-sided", "Satu sisi")), (true, tr("Two-sided by hand", "Bolak-balik manual"))]));
             });
             if free {
                 self.duplex = both;
             } else {
-                ui.label(RichText::new("Ganjil dan genap dicetak satu sisi").font(reg(12.5)).color(pl.muted));
+                ui.label(RichText::new(tr("Odd and even pages print one-sided", "Ganjil dan genap dicetak satu sisi")).font(reg(12.5)).color(pl.muted));
             }
         });
     }
@@ -900,9 +935,9 @@ impl App {
         let warn = self.clip.contains(&true) && self.tex.is_some();
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            let info = format!("{} · {} x {} mm · Area cetak {} x {} mm", if self.custom { "Ukuran khusus".into() } else { self.media.label() }, mm(self.media.w), mm(self.media.h), mm(self.media.w - m[1] - m[3]), mm(self.media.h - m[0] - m[2]));
+            let info = tf!("{} · {} x {} mm · Printable area {} x {} mm", "{} · {} x {} mm · Area cetak {} x {} mm"; if self.custom { tr("Custom size", "Ukuran khusus").into() } else { self.media.label() }, mm(self.media.w), mm(self.media.h), mm(self.media.w - m[1] - m[3]), mm(self.media.h - m[0] - m[2]));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                label(ui, if warn { "Area terpotong" } else { "Area tak tercetak" }, reg(12.5), if warn { pl.warn_ink } else { pl.text2 });
+                label(ui, if warn { tr("Cut-off area", "Area terpotong") } else { tr("Unprintable area", "Area tak tercetak") }, reg(12.5), if warn { pl.warn_ink } else { pl.text2 });
                 let (r, _) = ui.allocate_exact_size(vec2(14.0, 10.0), Sense::hover());
                 ui.painter().rect_filled(r, 0.0, Color32::WHITE);
                 hatch(ui.painter(), r, warn);
@@ -916,21 +951,21 @@ impl App {
             self.warning(ui, m);
         }
         if let Some(n) = self.file.as_ref().map(|f| f.1.len()) {
-            let mut t = format!("Halaman {} dari {n}", self.page + 1);
+            let mut t = tf!("Page {} of {n}", "Halaman {} dari {n}"; self.page + 1);
             if let (true, Ok(p)) = (self.duplex(), self.pages()) {
                 if let Some(i) = p.iter().position(|x| *x == self.page) {
-                    t += &format!(" · Lembar {} ({})", i / 2 + 1, if i % 2 == 0 { "depan" } else { "belakang" });
+                    t += &tf!(" · Sheet {} ({})", " · Lembar {} ({})"; i / 2 + 1, if i % 2 == 0 { tr("front", "depan") } else { tr("back", "belakang") });
                 }
             }
             let w = ui.painter().layout_no_wrap(t.clone(), reg(14.0), pl.text).size().x + 56.0 + 24.0;
             ui.horizontal(|ui| {
                 ui.set_height(36.0);
                 ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                if icon_button(ui, Icon::Left, "Halaman sebelumnya", self.page > 0).clicked() {
+                if icon_button(ui, Icon::Left, tr("Previous page", "Halaman sebelumnya"), self.page > 0).clicked() {
                     self.page -= 1;
                 }
                 ui.label(t);
-                if icon_button(ui, Icon::Right, "Halaman berikutnya", self.page + 1 < n).clicked() {
+                if icon_button(ui, Icon::Right, tr("Next page", "Halaman berikutnya"), self.page + 1 < n).clicked() {
                     self.page += 1;
                 }
             });
@@ -978,18 +1013,18 @@ impl App {
 
         if self.file.is_none() {
             let c = r.center();
-            p.text(c - vec2(0.0, 12.0), Align2::CENTER_CENTER, if drag { "Lepaskan untuk membuka" } else { "Tarik berkas ke sini" }, semi(16.0), LIGHT.text);
-            p.text(c + vec2(0.0, 14.0), Align2::CENTER_CENTER, "atau buka lewat panel kiri", reg(12.5), LIGHT.muted);
+            p.text(c - vec2(0.0, 12.0), Align2::CENTER_CENTER, if drag { tr("Drop to open", "Lepaskan untuk membuka") } else { tr("Drag a file here", "Tarik berkas ke sini") }, semi(16.0), LIGHT.text);
+            p.text(c + vec2(0.0, 14.0), Align2::CENTER_CENTER, tr("or open one from the left panel", "atau buka lewat panel kiri"), reg(12.5), LIGHT.muted);
         }
     }
 
     fn warning(&mut self, ui: &mut Ui, m: [f32; 4]) {
         let pl = pal(ui);
-        let names = ["atas", "kanan", "bawah", "kiri"];
+        let names = [tr("top", "atas"), tr("right", "kanan"), tr("bottom", "bawah"), tr("left", "kiri")];
         let hit: Vec<usize> = (0..4).filter(|i| self.clip[*i]).collect();
         let text = match hit[..] {
-            [i] => format!("Isi melewati batas cetak {} ({} mm) dan akan terpotong.", names[i], mm(m[i])),
-            _ => "Isi melewati batas cetak printer dan akan terpotong.".into(),
+            [i] => tf!("Content crosses the {} print margin ({} mm) and will be cut off.", "Isi melewati batas cetak {} ({} mm) dan akan terpotong."; names[i], mm(m[i])),
+            _ => tr("Content crosses the printer's margins and will be cut off.", "Isi melewati batas cetak printer dan akan terpotong.").into(),
         };
         let w = ui.available_width().min(560.0);
         ui.horizontal(|ui| {
@@ -998,7 +1033,7 @@ impl App {
                 ui.set_width(w - 22.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.scale != Scale::Fit && button(ui, "Paskan", 0.0, 30.0, Kind::Plain, true).clicked() {
+                        if self.scale != Scale::Fit && button(ui, tr("Fit", "Paskan"), 0.0, 30.0, Kind::Plain, true).clicked() {
                             self.scale = Scale::Fit;
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| label(ui, text, reg(14.0), pl.warn_ink));
@@ -1014,12 +1049,12 @@ impl App {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(j) = &mut self.job {
                 let stopping = j.run.cancel.load(Relaxed);
-                if button(ui, if stopping { "Membatalkan" } else { "Batalkan cetakan" }, 0.0, 44.0, Kind::Plain, !stopping).clicked() {
+                if button(ui, if stopping { tr("Cancelling", "Membatalkan") } else { tr("Cancel printing", "Batalkan cetakan") }, 0.0, 44.0, Kind::Plain, !stopping).clicked() {
                     j.run.cancel.store(true, Relaxed);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(Spinner::new().size(16.0).color(pl.text2));
-                    match j.trouble.as_deref().or(j.stay.then_some("Masih mencetak. Tunggu selesai atau batalkan dulu.")) {
+                    match j.trouble.as_deref().or(j.stay.then_some(tr("Still printing. Wait for it to finish, or cancel it first.", "Masih mencetak. Tunggu selesai atau batalkan dulu."))) {
                         Some(t) => label(ui, t, semi(14.0), pl.warn_ink),
                         None => label(ui, &j.text, reg(14.0), pl.text),
                     }
@@ -1029,13 +1064,13 @@ impl App {
             let name = self.paper_name();
             let bad_size = self.custom && self.custom_media().is_err();
             let (text, ok) = match (&self.file, &pages) {
-                (None, _) => ("Pilih berkas dulu".to_string(), false),
-                _ if matches!(self.link, Link::Lost(_)) => ("Printer tidak menjawab".into(), false),
-                _ if self.caps().is_none() => ("Printer belum terhubung".into(), false),
-                _ if bad_size => ("Ukuran kertas belum benar".into(), false),
-                (_, Err(_)) => ("Pilihan halaman belum benar".into(), false),
-                (_, Ok(p)) if self.copies > 1 => (format!("Cetak {} halaman ({} salinan) di {name}", p.len(), self.copies), true),
-                (_, Ok(p)) => (format!("Cetak {} halaman di {name}", p.len()), true),
+                (None, _) => (tr("Choose a file first", "Pilih berkas dulu").to_string(), false),
+                _ if matches!(self.link, Link::Lost(_)) => (tr("Printer not responding", "Printer tidak menjawab").into(), false),
+                _ if self.caps().is_none() => (tr("Printer not connected", "Printer belum terhubung").into(), false),
+                _ if bad_size => (tr("Check the paper size", "Ukuran kertas belum benar").into(), false),
+                (_, Err(_)) => (tr("Check the page range", "Pilihan halaman belum benar").into(), false),
+                (_, Ok(p)) if self.copies > 1 => (tf!("Print {} ({}) on {name}", "Cetak {} ({}) di {name}"; pages_of(p.len()), count(self.copies, "copy", "copies", "salinan")), true),
+                (_, Ok(p)) => (tf!("Print {} on {name}", "Cetak {} di {name}"; pages_of(p.len())), true),
             };
             let w = (ui.painter().layout_no_wrap(text.clone(), semi(14.0), pl.text).size().x + 40.0).max(240.0);
             if button(ui, &text, w, 44.0, Kind::Primary, ok).clicked() {
@@ -1043,7 +1078,7 @@ impl App {
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(e) = self.error.clone() {
-                    if button(ui, "Tutup", 0.0, 36.0, Kind::Plain, true).clicked() {
+                    if button(ui, tr("Close", "Tutup"), 0.0, 36.0, Kind::Plain, true).clicked() {
                         self.error = None;
                     }
                     ui.add(Label::new(RichText::new(e).font(reg(14.0)).color(pl.err_ink)).wrap());
@@ -1051,20 +1086,20 @@ impl App {
                     label(ui, n, reg(14.0), pl.ok);
                 } else if let (Some(_), Ok(p)) = (&self.file, &pages) {
                     let n = worker::sheets(p, self.copies, self.duplex()).len();
-                    let head = format!("{n} lembar {name}{}", if self.duplex() { " bolak-balik" } else { "" });
+                    let head = format!("{} {name}{}", count(n, "sheet of", "sheets of", "lembar"), if self.duplex() { tr(", two-sided", " bolak-balik") } else { "" });
                     let (tail, bad) = verdict(p, &self.checked);
                     // tombol di kanan dulu, supaya tulisan panjang yang mengalah
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let jump = bad.iter().find(|x| **x > self.page).or(bad.first()).copied().filter(|x| *x != self.page);
                         if let Some(x) = jump {
-                            if button(ui, &format!("Lihat halaman {}", x + 1), 0.0, 36.0, Kind::Plain, true).clicked() {
+                            if button(ui, &tf!("Go to page {}", "Lihat halaman {}"; x + 1), 0.0, 36.0, Kind::Plain, true).clicked() {
                                 self.page = x;
                             }
                         }
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| label(ui, format!("{head} · {tail}"), reg(14.0), if bad.is_empty() { pl.text2 } else { pl.warn_ink }));
                     });
                 } else {
-                    label(ui, "Belum ada berkas yang dibuka", reg(14.0), pl.text2);
+                    label(ui, tr("No file open", "Belum ada berkas yang dibuka"), reg(14.0), pl.text2);
                 }
             });
         });
@@ -1090,7 +1125,7 @@ impl App {
         };
         self.error = None;
         self.note = None;
-        self.job = Some(Job { run: worker::print(o, Out(self.out.0.clone(), ctx)), text: "Menyiapkan".into(), trouble: None, stay: false, flip: None });
+        self.job = Some(Job { run: worker::print(o, Out(self.out.0.clone(), ctx)), text: tr("Preparing", "Menyiapkan").into(), trouble: None, stay: false, flip: None });
     }
 
     fn flip(&mut self, ctx: &Context) {
@@ -1102,7 +1137,7 @@ impl App {
         let pl = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };
         modal(ctx, "balik").show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(RichText::new(format!("Balik kertas: lembar {k} dari {n}")).font(semi(16.0)));
+            ui.label(RichText::new(tf!("Flip the paper: sheet {k} of {n}", "Balik kertas: lembar {k} dari {n}")).font(semi(16.0)));
             let (r, _) = ui.allocate_exact_size(vec2(400.0, 152.0), Sense::hover());
             let p = ui.painter();
             let sheet = |x: f32| Rect::from_center_size(pos2(r.left() + x, r.top() + 62.0), vec2(78.0, 110.0));
@@ -1115,21 +1150,21 @@ impl App {
                 let y = a.top() + 14.0 + i as f32 * 10.0;
                 p.line_segment([pos2(a.left() + 10.0, y), pos2(a.right() - if i % 4 == 3 { 34.0 } else { 10.0 }, y)], Stroke::new(1.5, LIGHT.border_off));
             }
-            p.text(a.center_bottom() + vec2(0.0, 8.0), Align2::CENTER_TOP, format!("Halaman {front}, sudah jadi"), reg(12.5), pl.text2);
-            p.text(b.center_bottom() + vec2(0.0, 8.0), Align2::CENTER_TOP, format!("Halaman {back}, masih kosong"), semi(12.0), pl.text);
+            p.text(a.center_bottom() + vec2(0.0, 8.0), Align2::CENTER_TOP, tf!("Page {front}, done", "Halaman {front}, sudah jadi"), reg(12.5), pl.text2);
+            p.text(b.center_bottom() + vec2(0.0, 8.0), Align2::CENTER_TOP, tf!("Page {back}, still blank", "Halaman {back}, masih kosong"), semi(12.0), pl.text);
             let (from, to) = (pos2(a.right() + 20.0, a.center().y), pos2(b.left() - 20.0, a.center().y));
             p.line_segment([from, to], Stroke::new(1.5, pl.text2));
             draw(p, Icon::Right, to - vec2(2.0, 0.0), pl.text2);
-            p.text(from.lerp(to, 0.5) - vec2(0.0, 12.0), Align2::CENTER_CENTER, "balik ke samping", reg(12.5), pl.text2);
-            ui.label("1. Tunggu tinta kering, lalu kosongkan tray dari kertas lain.");
-            ui.label(format!("2. Ambil lembar berisi halaman {front}. Balik ke samping seperti halaman buku, bagian atas tetap searah, lalu masukkan ke tray."));
+            p.text(from.lerp(to, 0.5) - vec2(0.0, 12.0), Align2::CENTER_CENTER, tr("flip sideways", "balik ke samping"), reg(12.5), pl.text2);
+            ui.label(tr("1. Let the ink dry, then remove any other paper from the tray.", "1. Tunggu tinta kering, lalu kosongkan tray dari kertas lain."));
+            ui.label(tf!("2. Take the sheet with page {front}. Flip it sideways like a book page, keeping the top edge at the top, then put it in the tray.", "2. Ambil lembar berisi halaman {front}. Balik ke samping seperti halaman buku, bagian atas tetap searah, lalu masukkan ke tray."));
             ui.add_space(4.0);
             ui.allocate_ui_with_layout(vec2(400.0, 44.0), Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, &format!("Cetak halaman {back}"), 0.0, 44.0, Kind::Primary, true).clicked() {
+                if button(ui, &tf!("Print page {back}", "Cetak halaman {back}"), 0.0, 44.0, Kind::Primary, true).clicked() {
                     j.flip = None;
                     let _ = j.run.flipped.send(());
                 }
-                if button(ui, "Batalkan sisanya", 0.0, 36.0, Kind::Plain, true).clicked() {
+                if button(ui, tr("Cancel the rest", "Batalkan sisanya"), 0.0, 36.0, Kind::Plain, true).clicked() {
                     j.run.cancel.store(true, Relaxed);
                 }
             });
@@ -1175,8 +1210,8 @@ impl eframe::App for App {
             Mode::Scan => {
                 let blocked = match self.link {
                     Link::Online(_) => None,
-                    Link::Lost(_) => Some("Printer tidak menjawab"),
-                    _ => Some("Printer belum terhubung"),
+                    Link::Lost(_) => Some(tr("Printer not responding", "Printer tidak menjawab")),
+                    _ => Some(tr("Printer not connected", "Printer belum terhubung")),
                 };
                 bottom_panel("pindai-bawah", pl).show(ui, |ui| self.scan.bottom(ui, blocked, &mut self.error));
                 side_panel("pindai-atur", pl).show(ui, |ui| {
@@ -1238,7 +1273,7 @@ fn media_text(m: &Media) -> String {
 /// Kelompok di daftar ukuran: 0 dokumen, 1 foto, 2 amplop dan kartu.
 fn group(m: &Media) -> usize {
     let l = m.label();
-    if l.starts_with("Foto") { 1 } else if l.starts_with("Amplop") || l.starts_with("Kartu") { 2 } else { 0 }
+    if l.starts_with(tr("Photo", "Foto")) { 1 } else if l.starts_with(tr("Envelope", "Amplop")) || l.starts_with(tr("Card", "Kartu")) { 2 } else { 0 }
 }
 
 fn field<'a>(s: &'a mut String, hint: &str, w: f32, ink: Color32) -> TextEdit<'a> {
@@ -1309,7 +1344,7 @@ fn back(ui: &mut Ui, on: bool) -> Response {
 fn ink_text(name: &str, pct: i32) -> (bool, &'static str, String, bool) {
     let color = name.contains("color") || name.contains("colour");
     let known = (0..=100).contains(&pct);
-    let title = if !known { "Tinta" } else if color { "Warna" } else { "Hitam" };
+    let title = if !known { tr("Ink", "Tinta") } else if color { tr("Color", "Warna") } else { tr("Black", "Hitam") };
     (color, title, if known { format!("{pct}%") } else { "--".into() }, (0..15).contains(&pct))
 }
 
@@ -1474,10 +1509,10 @@ mod tests {
     #[test]
     fn ringkasan_pemeriksaan() {
         let (ok, cut) = (Some([false; 4]), Some([false, false, true, false]));
-        assert_eq!(verdict(&[0, 1], &[ok, None]), ("memeriksa 1 dari 2 halaman".into(), vec![]));
-        assert_eq!(verdict(&[0, 1], &[ok, ok, cut]), ("semua halaman muat".into(), vec![]));
-        assert_eq!(verdict(&[2, 0, 2], &[ok, None, cut]), ("halaman 3 terpotong".into(), vec![2]));
-        assert_eq!(verdict(&[0, 1, 2, 3, 4, 5], &[cut; 6]).0, "halaman 1, 2, 3, 4 dan 2 lainnya terpotong");
+        assert_eq!(verdict(&[0, 1], &[ok, None]), ("checking 1 of 2 pages".into(), vec![]));
+        assert_eq!(verdict(&[0, 1], &[ok, ok, cut]), ("all pages fit".into(), vec![]));
+        assert_eq!(verdict(&[2, 0, 2], &[ok, None, cut]), ("page 3 cut off".into(), vec![2]));
+        assert_eq!(verdict(&[0, 1, 2, 3, 4, 5], &[cut; 6]).0, "pages 1, 2, 3, 4 and 2 more cut off");
     }
 
     #[test]
