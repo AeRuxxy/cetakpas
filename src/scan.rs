@@ -18,8 +18,13 @@ use std::{
 type Res<T> = Result<T, String>;
 
 const QUICK: Duration = Duration::from_secs(10);
-/// Batas menunggu satu halaman
+/// Batas menunggu data berikutnya dari scanner
 const LIMIT: Duration = Duration::from_secs(180);
+
+/// Batas menunggu satu halaman utuh. DeskJet 2900 butuh 67 detik untuk 600 dpi dan 265 detik untuk 1200 dpi.
+fn page_limit(dpi: u32) -> Duration {
+    if dpi > 600 { Duration::from_secs(900) } else { LIMIT }
+}
 const NO_SCANNER: &str = "Printer ini tidak punya scanner yang bisa dipakai CetakPas.";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -159,7 +164,7 @@ impl Scanner {
             if cancel.load(Relaxed) {
                 return Ok(None);
             }
-            if start.elapsed() > LIMIT {
+            if start.elapsed() > page_limit(dpi) {
                 return Err("Scanner tidak mengirim halaman. Cek pesan di printer, lalu pindai ulang.".into());
             }
             let r = match rx.recv_timeout(Duration::from_millis(200)) {
@@ -192,7 +197,7 @@ fn request(host: &str, method: &str, path: &str, body: &str, limit: Duration) ->
     // "host:port" hanya dipakai server tiruan di uji
     let (host, port) = host.split_once(':').and_then(|(h, p)| Some((h, p.parse().ok()?))).unwrap_or((host, 80));
     let kind = (!body.is_empty()).then_some("text/xml");
-    http(&Request { host, port, method, path, kind, body: body.as_bytes(), max: 64 << 20 }, Some(limit))
+    http(&Request { host, port, method, path, kind, body: body.as_bytes(), max: 256 << 20 }, Some(limit))
 }
 
 /// Semua angka yang menjadi isi elemen bernama `tag`, apa pun awalan namespace-nya.
@@ -742,7 +747,8 @@ mod tests {
     fn pindai_asli() {
         let s = Scanner { host: std::env::var("CETAKPAS_HOST").expect("isi CETAKPAS_HOST") };
         let start = Instant::now();
-        let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi: 150, auto: true }, &AtomicBool::new(false)).unwrap().unwrap();
+        let dpi = std::env::var("CETAKPAS_DPI").map_or(150, |d| d.parse().unwrap());
+        let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi, auto: true }, &AtomicBool::new(false)).unwrap().unwrap();
         let took = start.elapsed();
         let path = std::env::temp_dir().join("cetakpas_pindai_asli.pdf");
         std::fs::write(&path, pdf(std::slice::from_ref(&p))).unwrap();

@@ -56,9 +56,11 @@ Kalau ada isi yang terpotong, pilih **Paskan** agar halaman diperkecil sampai ma
 
 1. Di menu, pilih **Pindai ke PDF**.
 2. Taruh kertas menghadap ke kaca, rapatkan ke sudut yang bertanda di scanner.
-3. Biarkan **Kertas di kaca** di **Otomatis**, atau pilih A4, B5, atau A5. Pilih warna dan ketajaman, lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
+3. Biarkan **Kertas di kaca** di **Otomatis**, atau pilih A4, B5, atau A5. Pilih warna dan ketajaman (150 sampai 1200 dpi), lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
 4. Kalau potongannya kurang pas, pilih **Utuh** di bagian **Tepi**. Potongan hanya menyembunyikan bagian luar kertas; gambar lengkapnya masih ada di dalam PDF.
 5. Tekan **Simpan halaman ke PDF**, lalu pilih nama dan foldernya.
+
+Makin tajam makin lama. Di HP DeskJet seri 2900, satu halaman berwarna butuh sekitar 15 detik di 300 dpi, 1 menit di 600 dpi, dan 5 menit di 1200 dpi.
 
 ## Tes
 

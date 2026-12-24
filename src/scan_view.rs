@@ -17,6 +17,9 @@ use std::{
 /// Nama dan ukuran kertas di kaca, mm
 const PAPERS: [(&str, f32, f32); 3] = [("A4", 210.0, 297.0), ("B5", 182.0, 257.0), ("A5", 148.0, 210.0)];
 
+/// Pilihan ketajaman; scanner yang tidak punya salah satunya memakai yang terdekat
+const DPIS: [u32; 6] = [150, 200, 300, 400, 600, 1200];
+
 pub struct Sheet {
     id: u64,
     page: Page,
@@ -217,13 +220,18 @@ impl ScanView {
             row(ui, "Warna", |ui, _| {
                 segments(ui, "Warna", FIELD, &mut self.gray, &[(false, "Berwarna"), (true, "Hitam-putih")]);
             });
-            row(ui, "Ketajaman", |ui, _| {
-                segments(ui, "Ketajaman", FIELD, &mut self.dpi, &[(150, "Hemat"), (300, "Normal"), (600, "Tajam")]);
+            row(ui, "Ketajaman", |ui, id| {
+                dropdown("dpi", FIELD, format!("{} dpi", self.dpi)).show_ui(ui, |ui| {
+                    for d in DPIS {
+                        ui.selectable_value(&mut self.dpi, d, format!("{d} dpi"));
+                    }
+                }).response.labelled_by(id);
             });
             let why = match self.dpi {
-                150 => "Berkas kecil, cukup untuk dibaca di layar",
-                600 => "Untuk foto atau tulisan sangat kecil, bisa 1 menit",
-                _ => "Pas untuk catatan dan dicetak lagi",
+                ..=200 => "Berkas kecil, cukup untuk dibaca di layar",
+                ..=400 => "Pas untuk catatan dan dicetak lagi",
+                ..=600 => "Untuk foto atau tulisan sangat kecil, bisa 1 menit",
+                _ => "Untuk memperbesar foto kecil, sekitar 5 menit",
             };
             ui.label(RichText::new(why).font(reg(12.5)).color(pl.muted));
         });
