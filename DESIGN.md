@@ -58,6 +58,7 @@ Hanya warna tombol dan ubin yang memudar sekitar 0,12 detik saat disentuh, supay
 - Isi terpotong diperiksa di semua halaman yang akan dicetak, bukan hanya yang terlihat.
 - Pratinjau sama dengan cetakan, termasuk mode hitam-putih.
 - Rapikan mengubah hasil pindai, jadi aslinya selalu disimpan dan bisa dikembalikan per halaman.
+- Tray kosong diperingatkan sebelum mencetak, bukan ditolak: laporan printer bisa terlambat, jadi selalu ada "Tetap cetak".
 - Kontrol yang terkunci menyebutkan alasannya di dekatnya.
 - Pesan gangguan menyebut apa yang terjadi dan langkah berikutnya.
 - Dua bahasa: Inggris bawaannya, Indonesia bisa dipilih di menu. Keduanya bahasa sehari-hari, tanpa emoji dan istilah teknis printer. Kedua teks ditulis berdampingan lewat `tr` dan `tf!` di `src/lang.rs`.

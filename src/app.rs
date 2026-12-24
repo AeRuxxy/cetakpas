@@ -46,6 +46,8 @@ struct Job {
     trouble: Option<String>,
     stay: bool,
     flip: Option<(usize, usize, String, String)>,
+    /// Tray kosong menurut printer; sudah berapa kali dicek
+    no_paper: Option<usize>,
 }
 
 /// Berkas yang sedang dibuka, berurutan.
@@ -530,6 +532,11 @@ impl App {
                     if let Some(j) = &mut self.job {
                         j.trouble = None;
                         j.flip = Some((a, b, c, d));
+                    }
+                }
+                Msg::NoPaper(n) => {
+                    if let Some(j) = &mut self.job {
+                        j.no_paper = Some(n);
                     }
                 }
                 Msg::Scanned(r) => {
@@ -1425,7 +1432,41 @@ impl App {
         };
         self.error = None;
         self.note = None;
-        self.job = Some(Job { run: worker::print(o, Out(self.out.0.clone(), ctx)), text: tr("Preparing", "Menyiapkan").into(), trouble: None, stay: false, flip: None });
+        self.job = Some(Job { run: worker::print(o, Out(self.out.0.clone(), ctx)), text: tr("Preparing", "Menyiapkan").into(), trouble: None, stay: false, flip: None, no_paper: None });
+    }
+
+    /// Peringatan, bukan penolakan: laporan printer bisa terlambat setelah traynya diisi.
+    fn no_paper(&mut self, ctx: &Context) {
+        let Some(j) = &mut self.job else { return };
+        let Some(n) = j.no_paper else { return };
+        if j.run.cancel.load(Relaxed) {
+            return;
+        }
+        const W: f32 = 420.0;
+        let pl = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };
+        modal(ctx, "kosong").show(ctx, |ui| {
+            ui.set_width(W);
+            let title = if n > 1 { tr("The tray still looks empty", "Tray masih terlihat kosong") } else { tr("Out of paper", "Kertas habis") };
+            ui.label(RichText::new(title).font(semi(18.0)));
+            let text = if n > 1 {
+                tr("Push the paper all the way in, then check again. If it is already in place, print anyway.", "Dorong kertasnya sampai mentok, lalu cek lagi. Kalau sudah pas, tetap cetak saja.")
+            } else {
+                tr("The printer reports an empty tray. Add paper, then check again.", "Printer melaporkan traynya kosong. Isi kertas, lalu cek lagi.")
+            };
+            ui.label(RichText::new(text).font(reg(14.0)).color(pl.text2));
+            ui.add_space(8.0);
+            ui.allocate_ui_with_layout(vec2(W, 44.0), Layout::right_to_left(Align::Center), |ui| {
+                let again = button(ui, tr("Check again", "Cek lagi"), 0.0, 44.0, Kind::Primary, true).clicked();
+                let force = button(ui, tr("Print anyway", "Tetap cetak"), 0.0, 36.0, Kind::Plain, true).clicked();
+                if again || force {
+                    j.no_paper = None;
+                    let _ = j.run.answer.send(force);
+                }
+                if button(ui, tr("Cancel", "Batalkan"), 0.0, 36.0, Kind::Ghost, true).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                    j.run.cancel.store(true, Relaxed);
+                }
+            });
+        });
     }
 
     fn flip(&mut self, ctx: &Context) {
@@ -1472,7 +1513,7 @@ impl App {
             ui.allocate_ui_with_layout(vec2(400.0, 44.0), Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, &tf!("Print {back}", "Cetak {back}"), 0.0, 44.0, Kind::Primary, true).clicked() {
                     j.flip = None;
-                    let _ = j.run.flipped.send(());
+                    let _ = j.run.answer.send(true);
                 }
                 if button(ui, tr("Cancel the rest", "Batalkan sisanya"), 0.0, 36.0, Kind::Plain, true).clicked() {
                     j.run.cancel.store(true, Relaxed);
@@ -1549,6 +1590,7 @@ impl eframe::App for App {
         }
         if self.mode == Mode::Print {
             self.flip(&ctx);
+            self.no_paper(&ctx);
             self.edit_presets(&ctx);
             self.refresh();
         }

@@ -390,11 +390,20 @@ impl Printer {
 
     /// Masalah yang perlu tindakan pengguna, misalnya kertas habis.
     pub fn trouble(&self) -> Option<String> {
+        self.reasons()?.iter().find_map(|r| explain(r))
+    }
+
+    /// Tray kosong? Printer yang tidak menjawab dianggap punya kertas, supaya cetakan tidak terhalang.
+    pub fn no_paper(&self) -> bool {
+        self.reasons().is_some_and(|r| r.iter().any(|r| paper_out(r)))
+    }
+
+    fn reasons(&self) -> Option<Vec<String>> {
         let mut b = head(0x0b, &self.uri());
         attr(&mut b, 0x44, "requested-attributes", b"printer-state-reasons");
         b.push(3);
         let a = self.send(&b, Self::QUICK).ok()?;
-        a.iter().filter(|x| x.0 == "printer-state-reasons").find_map(|x| if let Val::Text(t) = &x.1 { explain(t) } else { None })
+        Some(a.into_iter().filter(|x| x.0 == "printer-state-reasons").filter_map(|x| if let Val::Text(t) = x.1 { Some(t) } else { None }).collect())
     }
 }
 
@@ -402,8 +411,12 @@ fn int(a: &[(String, Val)], k: &str) -> Option<i32> {
     a.iter().find(|x| x.0 == k).and_then(|x| if let Val::Int(n) = x.1 { Some(n) } else { None })
 }
 
+fn paper_out(r: &str) -> bool {
+    r.starts_with("media-empty") || r.starts_with("media-needed")
+}
+
 fn explain(r: &str) -> Option<String> {
-    let s = if r.starts_with("media-empty") || r.starts_with("media-needed") {
+    let s = if paper_out(r) {
         tr("Out of paper. Fill the tray, then press the resume button on the printer.", "Kertas habis. Isi tray, lalu tekan tombol lanjut di printer.")
     } else if r.starts_with("media-jam") {
         tr("Paper jam. Remove the paper, then press the resume button on the printer.", "Kertas macet. Keluarkan kertasnya, lalu tekan tombol lanjut di printer.")

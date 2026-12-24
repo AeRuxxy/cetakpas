@@ -39,6 +39,8 @@ pub enum Msg {
     Trouble(Option<String>),
     /// Lembar ke-, dari, nomor halaman di depan, nomor halaman di belakang
     Flip(usize, usize, String, String),
+    /// Tray dilaporkan kosong sebelum mencetak; sudah berapa kali dicek
+    NoPaper(usize),
     Finished(Result<bool, String>),
     /// Ok(None) = dibatalkan
     Scanned(Result<Option<Shot>, String>),
@@ -282,18 +284,19 @@ pub struct Order {
 
 pub struct Running {
     pub cancel: Arc<AtomicBool>,
-    pub flipped: Sender<()>,
+    /// Jawaban dialog: lembar sudah dibalik, atau soal kertas kosong (true = tetap cetak, false = cek lagi)
+    pub answer: Sender<bool>,
 }
 
 pub fn print(o: Order, out: Out) -> Running {
     let cancel = Arc::new(AtomicBool::new(false));
-    let (flipped, rx) = channel();
+    let (answer, rx) = channel();
     let c = cancel.clone();
     thread::spawn(move || {
         let r = run(&o, &out, &c, &rx);
         out.send(Msg::Finished(r));
     });
-    Running { cancel, flipped }
+    Running { cancel, answer }
 }
 
 /// "page 3", "pages 8, 1"
@@ -303,7 +306,10 @@ pub fn named(side: &Side) -> String {
 }
 
 /// Ok(false) = dibatalkan pengguna.
-fn run(o: &Order, out: &Out, cancel: &AtomicBool, flipped: &Receiver<()>) -> Result<bool, String> {
+fn run(o: &Order, out: &Out, cancel: &AtomicBool, answer: &Receiver<bool>) -> Result<bool, String> {
+    if !paper(&o.printer, out, cancel, answer) {
+        return Ok(false);
+    }
     let doc = Stack::open(&o.sources, &mut Stack::default())?;
     let fronts: Vec<&Side> = o.sheets.iter().map(|s| &s.front).collect();
     let mut done = 0;
@@ -317,21 +323,47 @@ fn run(o: &Order, out: &Out, cancel: &AtomicBool, flipped: &Receiver<()>) -> Res
     let backs: Vec<(&Side, &Side)> = o.sheets.iter().filter_map(|s| s.back.as_ref().map(|b| (&s.front, b))).collect();
     for (i, (f, b)) in backs.iter().enumerate() {
         out.send(Msg::Flip(i + 1, backs.len(), named(f), named(b)));
-        loop {
-            if cancel.load(Relaxed) {
-                return Ok(false);
-            }
-            match flipped.recv_timeout(Duration::from_millis(200)) {
-                Ok(()) => break,
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(_) => return Ok(false),
-            }
+        // lembarnya baru dimasukkan lagi, jadi traynya dicek lagi
+        if wait(cancel, answer).is_none() || !paper(&o.printer, out, cancel, answer) {
+            return Ok(false);
         }
         if !job(o, &doc, &[*b], true, (i, backs.len()), out, cancel)? {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Jawaban pengguna; None = dibatalkan.
+fn wait(cancel: &AtomicBool, answer: &Receiver<bool>) -> Option<bool> {
+    loop {
+        if cancel.load(Relaxed) {
+            return None;
+        }
+        match answer.recv_timeout(Duration::from_millis(200)) {
+            Ok(a) => return Some(a),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Tunggu sampai ada kertas atau pengguna memilih tetap mencetak; false = dibatalkan.
+/// Ditanyakan di awal karena DeskJet 2900 yang kehabisan kertas di tengah cetakan berhenti menjawab sama sekali.
+fn paper(p: &Printer, out: &Out, cancel: &AtomicBool, answer: &Receiver<bool>) -> bool {
+    for n in 1.. {
+        out.send(Msg::Progress(tr("Checking the paper", "Mengecek kertas").into()));
+        if !p.no_paper() {
+            break;
+        }
+        out.send(Msg::NoPaper(n));
+        match wait(cancel, answer) {
+            None => return false,
+            Some(true) => break,
+            Some(false) => {}
+        }
+    }
+    !cancel.load(Relaxed)
 }
 
 fn job(o: &Order, doc: &Stack, sides: &[&Side], back: bool, (done, all): (usize, usize), out: &Out, cancel: &AtomicBool) -> Result<bool, String> {
@@ -480,6 +512,40 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(p);
+    }
+
+    /// Printer tiruan: tray kosong pada dua pertanyaan pertama.
+    #[test]
+    fn kertas_dicek_sebelum_mencetak() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.46:631").unwrap();
+        thread::spawn(move || {
+            for (i, s) in l.incoming().enumerate() {
+                let mut s = s.unwrap();
+                let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+                let _ = s.read_to_end(&mut vec![]);
+                let (k, v) = (b"printer-state-reasons", if i < 2 { &b"media-empty-report"[..] } else { b"none" });
+                let body = [&[2, 0, 0, 0, 0, 0, 0, 1, 4, 0x44, 0, k.len() as u8][..], k, &[0, v.len() as u8], v, &[3]].concat();
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+                let _ = s.write_all(&body);
+            }
+        });
+        let (tx, rx) = channel();
+        let out = Out(tx, Default::default());
+        let empty = || rx.try_iter().filter_map(|m| if let Msg::NoPaper(n) = m { Some(n) } else { None }).collect::<Vec<_>>();
+        let (go, answer) = channel();
+        let on = AtomicBool::new(false);
+        let p = Printer { host: "127.0.0.46".into() };
+        // cek lagi dua kali: yang ketiga sudah ada kertas
+        go.send(false).unwrap();
+        go.send(false).unwrap();
+        assert!(paper(&p, &out, &on, &answer));
+        assert_eq!(empty(), [1, 2]);
+        // printer yang tidak menjawab tidak menghalangi
+        assert!(paper(&Printer { host: "127.0.0.45".into() }, &out, &on, &answer) && empty().is_empty());
+        // batal tidak pernah lanjut mencetak
+        assert!(!paper(&p, &out, &AtomicBool::new(true), &answer));
+        assert_eq!(wait(&AtomicBool::new(true), &answer), None);
     }
 
     #[test]

@@ -15,6 +15,7 @@ FitPrint was called CetakPas up to version 0.3.0. Your saved settings carry over
 - **Three scales:** actual size 100%, Fit, and Fill.
 - **Several pages per side:** 2 or 4 pages on each side of the paper, or a booklet you fold in half.
 - **Several files at once:** add, reorder and remove files, then print them in one go. Each document starts on a new sheet.
+- **Out-of-paper warning:** if the printer reports an empty tray, FitPrint tells you before it sends anything.
 - **Page selection:** ranges like `1-3,5`, odd pages only, or even pages only.
 - **Two-sided printing by hand,** guided sheet by sheet.
 - **Paper presets:** save up to four combinations of paper size, type and quality, and switch with one press.
