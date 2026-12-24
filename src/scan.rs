@@ -328,7 +328,8 @@ fn paper(img: &RgbImage, dpi: u32) -> Option<[u32; 4]> {
         median(&mut v)
     });
     let inner = |x: usize, y: usize| x > 0 && y > 0 && x < nx - 1 && y < ny - 1;
-    let mut mask: Vec<bool> = (0..nx * ny).map(|i| inner(i % nx, i / nx) && (0..3).any(|c| blocks[i][c].abs_diff(lid[c]) >= 4)).collect();
+    let all: Vec<bool> = (0..nx * ny).map(|i| inner(i % nx, i / nx) && (0..3).any(|c| blocks[i][c].abs_diff(lid[c]) >= 4)).collect();
+    let mut mask = all.clone();
     // komponen 4-arah terbesar: (jumlah blok, x0, y0, x1, y1); debu dan bintik terpisah kalah
     let mut best = (0, 0, 0, 0, 0);
     let mut stack = vec![];
@@ -353,8 +354,10 @@ fn paper(img: &RgbImage, dpi: u32) -> Option<[u32; 4]> {
         }
     }
     let (n, x0, y0, x1, y1) = best;
-    let area = n as f32 * (b as f32 / mm).powi(2);
-    if area < 300.0 || (n as f32) < 0.6 * ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32 {
+    let area = |n: usize| n as f32 * (b as f32 / mm).powi(2);
+    // isi lain di luar kotak: foto di halaman seputih tutup, atau dua kertas; memotong akan membuang sebagian
+    let outside = (0..nx * ny).filter(|i| all[*i] && !((x0..=x1).contains(&(i % nx)) && (y0..=y1).contains(&(i / nx)))).count();
+    if area(n) < 300.0 || area(outside) > 100.0 || (n as f32) < 0.6 * ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32 {
         return None;
     }
     // menyentuh blok terluar = kertas sampai ke tepi
@@ -638,6 +641,10 @@ mod tests {
         let mut photo = glass(250, None);
         imageops::replace(&mut photo, &RgbImage::from_pixel(71, 89, Rgb([80; 3])), 300, 300);
         assert!(paper(&photo, 150).is_none());
+        // dua struk: jangan pilih salah satu
+        let mut two = glass(243, Some([10.0, 10.0, 60.0, 100.0, 0.0]));
+        imageops::replace(&mut two, &RgbImage::from_pixel(300, 300, Rgb([243; 3])), 700, 200);
+        assert!(paper(&two, 150).is_none());
     }
 
     #[test]
