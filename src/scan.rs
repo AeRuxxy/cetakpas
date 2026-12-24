@@ -3,7 +3,7 @@ use crate::{
     ipp::{http, Reply, Request},
     worker::PREVIEW_DPI,
 };
-use image::{imageops, ImageFormat, RgbImage};
+use image::{codecs::jpeg::JpegEncoder, imageops, ImageFormat, RgbImage};
 use std::{
     io,
     sync::{
@@ -46,6 +46,8 @@ pub struct Page {
     pub edge: Option<[u32; 4]>,
     /// Tampilkan dan simpan seluruh gambar walau tepi kertas ditemukan
     pub whole: bool,
+    /// edge adalah kertas yang ditemukan, bukan sekadar kaca tanpa pita ujungnya
+    pub found: bool,
 }
 
 impl Page {
@@ -63,7 +65,7 @@ impl Page {
 
     /// Gambar kecil untuk layar, belum diputar
     pub fn preview(&self) -> Res<RgbImage> {
-        let img = image::load_from_memory_with_format(&self.jpeg, ImageFormat::Jpeg).map_err(|e| format!("Hasil pindai tidak bisa dibaca. Pindai ulang halaman ini. ({e})"))?.to_rgb8();
+        let img = decode(&self.jpeg)?;
         if self.dpi <= PREVIEW_DPI {
             return Ok(img);
         }
@@ -86,11 +88,13 @@ impl Scanner {
             200 | 404 => return Err(NO_SCANNER.into()),
             n => return Err(format!("Scanner belum siap (HTTP {n}). Tunggu sebentar lalu coba lagi.")),
         }
-        // satuan wilayah eSCL: 1/300 inci
-        let region = |mm: f32, tag: &str| {
-            let n = (mm / 25.4 * 300.0).round() as u32;
-            numbers(&xml, tag).first().map_or(n, |max| n.min(*max))
-        };
+        // satuan wilayah eSCL: 1/300 inci; bawaan = kaca A4 penuh
+        let max = |tag: &str, a4: u32| numbers(&xml, tag).first().copied().unwrap_or(a4);
+        let (max_w, max_h) = (max("MaxWidth", 2550), max("MaxHeight", 3508));
+        let region = |mm: f32, max: u32| if s.auto { max } else { ((mm / 25.4 * 300.0).round() as u32).min(max) };
+        let (w, h) = (region(s.w, max_w), region(s.h, max_h));
+        // wilayah yang sampai 4 mm dari ujung kaca bisa memuat pita gelapnya
+        let reach = (w + 47 >= max_w, h + 47 >= max_h);
         let dpi = numbers(&xml, "XResolution").into_iter().filter(|r| *r > 0).min_by_key(|r| r.abs_diff(s.dpi)).unwrap_or(s.dpi);
         let body = format!(
             concat!(
@@ -103,9 +107,10 @@ impl Scanner {
                 "<scan:ColorMode>{mode}</scan:ColorMode><scan:XResolution>{dpi}</scan:XResolution><scan:YResolution>{dpi}</scan:YResolution>",
                 "<pwg:DocumentFormat>image/jpeg</pwg:DocumentFormat><scan:DocumentFormatExt>image/jpeg</scan:DocumentFormatExt></scan:ScanSettings>",
             ),
-            w = region(s.w, "MaxWidth"),
-            h = region(s.h, "MaxHeight"),
-            mode = if s.gray { "Grayscale8" } else { "RGB24" },
+            w = w,
+            h = h,
+            // mode abu-abu scanner memutihkan kertas sampai tidak beda dari tutup; cari tepi butuh warna
+            mode = if s.gray && !s.auto { "Grayscale8" } else { "RGB24" },
             dpi = dpi,
         );
         if cancel.load(Relaxed) {
@@ -129,7 +134,10 @@ impl Scanner {
                 thread::sleep(Duration::from_secs(1));
             }
         }
-        page
+        match page? {
+            Some(p) => finish(p, s, reach).map(Some),
+            None => Ok(None),
+        }
     }
 
     fn fetch(&self, job: &str, dpi: u32, cancel: &AtomicBool) -> Res<Option<Page>> {
@@ -163,7 +171,7 @@ impl Scanner {
                 503 => {}
                 200 => {
                     let (w, h, parts) = sof(&r.body).ok_or("Hasil pindai rusak. Pindai ulang halaman ini.")?;
-                    return Ok(Some(Page { jpeg: Arc::new(r.body), px: (w, h), dpi, gray: parts == 1, turn: 0, edge: None, whole: false }));
+                    return Ok(Some(Page { jpeg: Arc::new(r.body), px: (w, h), dpi, gray: parts == 1, turn: 0, edge: None, whole: false, found: false }));
                 }
                 404 | 410 => return Err("Scanner membatalkan pemindaian sebelum halaman jadi. Pindai ulang.".into()),
                 n => return Err(format!("Scanner gagal memindai (HTTP {n}). Cek pesan di printer, lalu pindai ulang.")),
@@ -231,6 +239,143 @@ fn sof(j: &[u8]) -> Option<(u32, u32, u8)> {
     }
 }
 
+fn decode(jpeg: &[u8]) -> Res<RgbImage> {
+    let img = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg);
+    Ok(img.map_err(|e| format!("Hasil pindai tidak bisa dibaca. Pindai ulang halaman ini. ({e})"))?.to_rgb8())
+}
+
+/// Cari kertas (mode auto), buang pita ujung kaca, dan jadikan abu-abu bila diminta.
+fn finish(mut p: Page, s: &Setup, reach: (bool, bool)) -> Res<Page> {
+    if !(s.auto || reach.0 || reach.1) {
+        return Ok(p);
+    }
+    let img = decode(&p.jpeg)?;
+    let found = if s.auto { paper(&img, p.dpi) } else { None };
+    let (right, bottom) = band(&img, p.dpi);
+    let (w, h) = (img.width() - if reach.0 { right } else { 0 }, img.height() - if reach.1 { bottom } else { 0 });
+    p.found = found.is_some();
+    p.edge = found.or(((w, h) != img.dimensions()).then_some([0, 0, w, h]));
+    if s.auto && s.gray {
+        let mut gray = imageops::grayscale(&img);
+        if let Some([x, y, w, h]) = found {
+            let level = median(&mut imageops::crop_imm(&gray, x, y, w, h).to_image().into_raw()) as u32;
+            // di bawah 180 itu kertas berwarna atau foto, jangan diputihkan
+            if level >= 180 {
+                gray.pixels_mut().for_each(|v| v[0] = (v[0] as u32 * 255 / level).min(255) as u8);
+            }
+        }
+        let mut jpeg = vec![];
+        JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&gray).map_err(|e| format!("Hasil pindai tidak bisa dijadikan abu-abu. Pindai ulang halaman ini. ({e})"))?;
+        (p.jpeg, p.gray) = (Arc::new(jpeg), true);
+    }
+    Ok(p)
+}
+
+fn median(v: &mut [u8]) -> u8 {
+    let mid = v.len() / 2;
+    *v.select_nth_unstable(mid).1
+}
+
+/// Lebar pita gelap ujung kaca di kanan dan bawah (piksel), paling banyak 4 mm.
+fn band(img: &RgbImage, dpi: u32) -> (u32, u32) {
+    let (w, h) = img.dimensions();
+    let most = dpi * 4 * 10 / 254;
+    let dark = |len: u32, at: &dyn Fn(u32) -> (u32, u32)| {
+        let mut v: Vec<u8> = (0..64)
+            .map(|i| {
+                let (x, y) = at(i * len / 64);
+                *img.get_pixel(x, y).0.iter().max().unwrap()
+            })
+            .collect();
+        v.sort_unstable();
+        v[32] < 120 && v[57] - v[6] <= 90
+    };
+    let bottom = (0..most.min(h)).take_while(|i| dark(w, &|x| (x, h - 1 - i))).count() as u32;
+    // pojok kanan bawah milik pita bawah, jangan ikut menilai pita kanan
+    let right = (0..most.min(w)).take_while(|i| dark(h - bottom, &|y| (w - 1 - i, y))).count() as u32;
+    (right, bottom)
+}
+
+/// Kertas di atas kaca: x, y, lebar, tinggi (piksel). Dibandingkan dengan warna tutup scanner di pojok kanan bawah.
+fn paper(img: &RgbImage, dpi: u32) -> Option<[u32; 4]> {
+    let mm = dpi as f32 / 25.4;
+    let to_px = |v: f32| (v * mm).round() as u32;
+    let (right, bottom) = band(img, dpi);
+    let (uw, uh) = (img.width() - right, img.height() - bottom);
+    // blok 1 mm; blok terluar tidak dinilai karena bayangan tepi kaca
+    let b = to_px(1.0).max(1);
+    let (nx, ny) = ((uw / b) as usize, (uh / b) as usize);
+    if nx < 8 || ny < 8 {
+        return None;
+    }
+    let step = b.div_ceil(6);
+    let blocks: Vec<[u8; 3]> = (0..nx * ny)
+        .map(|i| {
+            let (x0, y0) = ((i % nx) as u32 * b, (i / nx) as u32 * b);
+            let (mut v, mut n) = ([[0u8; 36]; 3], 0);
+            for y in (y0..y0 + b).step_by(step as usize) {
+                for x in (x0..x0 + b).step_by(step as usize) {
+                    let p = img.get_pixel(x, y);
+                    (0..3).for_each(|c| v[c][n] = p[c]);
+                    n += 1;
+                }
+            }
+            v.map(|mut c| median(&mut c[..n]))
+        })
+        .collect();
+    let lid: [u8; 3] = std::array::from_fn(|c| {
+        let mut v: Vec<u8> = (ny - 5..ny - 1).flat_map(|y| (nx - 5..nx - 1).map(move |x| y * nx + x)).map(|i| blocks[i][c]).collect();
+        median(&mut v)
+    });
+    let inner = |x: usize, y: usize| x > 0 && y > 0 && x < nx - 1 && y < ny - 1;
+    let mut mask: Vec<bool> = (0..nx * ny).map(|i| inner(i % nx, i / nx) && (0..3).any(|c| blocks[i][c].abs_diff(lid[c]) >= 4)).collect();
+    // komponen 4-arah terbesar: (jumlah blok, x0, y0, x1, y1); debu dan bintik terpisah kalah
+    let mut best = (0, 0, 0, 0, 0);
+    let mut stack = vec![];
+    for start in 0..nx * ny {
+        if !std::mem::take(&mut mask[start]) {
+            continue;
+        }
+        stack.push(start);
+        let mut c = (0, nx, ny, 0, 0);
+        while let Some(i) = stack.pop() {
+            let (x, y) = (i % nx, i / nx);
+            c = (c.0 + 1, c.1.min(x), c.2.min(y), c.3.max(x), c.4.max(y));
+            // blok terluar tidak pernah masuk mask, jadi tetangga selalu ada di dalam kisi
+            for j in [i - 1, i + 1, i - nx, i + nx] {
+                if std::mem::take(&mut mask[j]) {
+                    stack.push(j);
+                }
+            }
+        }
+        if c.0 > best.0 {
+            best = c;
+        }
+    }
+    let (n, x0, y0, x1, y1) = best;
+    let area = n as f32 * (b as f32 / mm).powi(2);
+    if area < 300.0 || (n as f32) < 0.6 * ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32 {
+        return None;
+    }
+    // menyentuh blok terluar = kertas sampai ke tepi
+    let lo = |i: usize| if i <= 1 { 0 } else { i as u32 * b };
+    let hi = |i: usize, count: usize, end: u32| if i + 2 >= count { end } else { (i as u32 + 1) * b };
+    let (l, t, r, d) = (lo(x0), lo(y0), hi(x1, nx, uw), hi(y1, ny, uh));
+    let (w, h) = ((r - l) as f32 / mm, (d - t) as f32 / mm);
+    for (a, c) in [(210.0, 297.0), (182.0, 257.0), (148.0, 210.0)] {
+        for (pw, ph) in [(a, c), (c, a)] {
+            if (w - pw).abs() <= 3.0 && (h - ph).abs() <= 3.0 {
+                return Some([l, t, to_px(pw).min(uw - l), to_px(ph).min(uh - t)]);
+            }
+        }
+    }
+    // buang bayangan tepi kertas
+    let trim = to_px(0.3);
+    let (l, t) = (if l > 0 { l + trim } else { 0 }, if t > 0 { t + trim } else { 0 });
+    let (r, d) = (if r < uw { r - trim } else { r }, if d < uh { d - trim } else { d });
+    Some([l, t, r - l, d - t])
+}
+
 /// PDF 1.4 sekecil mungkin; byte JPEG ditanam apa adanya.
 pub fn pdf(pages: &[Page]) -> Vec<u8> {
     fn object(out: &mut Vec<u8>, at: &mut Vec<usize>, dict: &str, stream: Option<&[u8]>) {
@@ -251,7 +396,8 @@ pub fn pdf(pages: &[Page]) -> Vec<u8> {
     for (i, p) in pages.iter().enumerate() {
         let n = 3 + i * 3;
         let pt = |px: u32| px as f64 * 72.0 / p.dpi as f64;
-        let (w, h) = (pt(p.px.0), pt(p.px.1));
+        let [x, y, cw, ch] = p.crop();
+        let (w, h) = (pt(cw), pt(ch));
         let page = format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Rotate {} /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
             (p.turn % 4) as u32 * 90,
@@ -259,7 +405,8 @@ pub fn pdf(pages: &[Page]) -> Vec<u8> {
             n + 1,
         );
         object(&mut out, &mut at, &page, None);
-        let draw = format!("q {w:.4} 0 0 {h:.4} 0 0 cm /Im0 Do Q");
+        // gambar tetap utuh; digeser dan dijepit ke halaman. y PDF naik, y potongan turun
+        let draw = format!("q 0 0 {w:.4} {h:.4} re W n {:.4} 0 0 {:.4} {:.4} {:.4} cm /Im0 Do Q", pt(p.px.0), pt(p.px.1), -pt(x), -pt(p.px.1 - y - ch));
         object(&mut out, &mut at, &format!("<< /Length {} >>", draw.len()), Some(draw.as_bytes()));
         let image = format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>",
@@ -419,7 +566,7 @@ mod tests {
 
     #[test]
     fn pdf_bisa_dibuka_lagi() {
-        let page = |w: u32, h: u32, gray: bool, turn: u8| Page { jpeg: Arc::new(jpeg(w, h, gray)), px: (w, h), dpi: 100, gray, turn, edge: None, whole: false };
+        let page = |w: u32, h: u32, gray: bool, turn: u8| Page { jpeg: Arc::new(jpeg(w, h, gray)), px: (w, h), dpi: 100, gray, turn, edge: None, whole: false, found: false };
         let pages = [page(400, 600, true, 0), page(500, 300, false, 1)];
         let path = std::env::temp_dir().join(format!("cetakpas_pindai_{}.pdf", std::process::id()));
         std::fs::write(&path, pdf(&pages)).unwrap();
@@ -440,17 +587,156 @@ mod tests {
         assert_eq!(Page { dpi: 220, ..pages[0].clone() }.preview().unwrap().dimensions(), (200, 300));
     }
 
+    /// Kaca tiruan 150 dpi: tutup 250 berbintik, pita gelap di bawah, kertas bertulisan.
+    /// `sheet` = x, y, lebar, tinggi (mm), miring (derajat).
+    fn glass(paper_level: u8, sheet: Option<[f32; 5]>) -> RgbImage {
+        let mm = 150.0 / 25.4;
+        RgbImage::from_fn(1275, 1754, |x, y| {
+            let noise = ((x * 7 + y * 13) % 3) as u8;
+            if y >= 1743 {
+                return Rgb([40 + (y - 1743) as u8 * 3 + noise; 3]);
+            }
+            // debu
+            if x % 191 < 3 && y % 233 < 3 {
+                return Rgb([90; 3]);
+            }
+            if let Some([sx, sy, w, h, deg]) = sheet {
+                let (sin, cos) = deg.to_radians().sin_cos();
+                let (dx, dy) = (x as f32 / mm - sx, y as f32 / mm - sy);
+                let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
+                if (0.0..w).contains(&u) && (0.0..h).contains(&v) {
+                    let ink = v % 8.0 < 0.7 && u > 10.0 && u < w - 10.0;
+                    return Rgb([if ink { 30 } else { paper_level - 1 + noise }; 3]);
+                }
+            }
+            Rgb([249 + noise; 3])
+        })
+    }
+
+    fn mm_box(b: [u32; 4]) -> [f32; 4] {
+        b.map(|v| v as f32 * 25.4 / 150.0)
+    }
+
+    #[test]
+    fn kertas_ditemukan_di_kaca() {
+        for level in [243, 254, 200] {
+            // 254 = lebih terang dari tutup
+            let got = paper(&glass(level, Some([0.0, 0.0, 182.0, 257.0, 0.0])), 150).unwrap();
+            assert_eq!(got, [0, 0, 1075, 1518], "B5 tepat, kertas {level}");
+        }
+        let got = mm_box(paper(&glass(243, Some([40.0, 70.0, 60.0, 100.0, 0.0])), 150).unwrap());
+        let [x, y, w, h] = got;
+        // tiap tepi meleset paling banyak 1,5 mm
+        assert!([x, y, x + w, y + h].iter().zip([40.0, 70.0, 100.0, 170.0]).all(|(a, b)| (a - b).abs() <= 1.5), "{got:?}");
+        let [_, _, w, h] = mm_box(paper(&glass(243, Some([20.0, 10.0, 100.0, 140.0, 3.0])), 150).unwrap());
+        assert!((w - 107.2).abs() < 3.0 && (h - 145.0).abs() < 3.0, "miring {w} x {h}");
+        assert_eq!(band(&glass(243, None), 150), (0, 11));
+        assert!(paper(&glass(243, None), 150).is_none());
+        assert!(paper(&RgbImage::from_pixel(1275, 1754, Rgb([243; 3])), 150).is_none());
+        // kertas seputih tutup dengan satu foto kecil 12 x 15 mm (di bawah 3 cm2)
+        assert!(paper(&glass(250, None), 150).is_none());
+        let mut photo = glass(250, None);
+        imageops::replace(&mut photo, &RgbImage::from_pixel(71, 89, Rgb([80; 3])), 300, 300);
+        assert!(paper(&photo, 150).is_none());
+    }
+
+    #[test]
+    fn abu_abu_memutihkan_kertas() {
+        let img = glass(243, Some([0.0, 0.0, 182.0, 257.0, 0.0]));
+        let mut jpeg = vec![];
+        JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
+        let page = Page { jpeg: Arc::new(jpeg), px: img.dimensions(), dpi: 150, gray: false, turn: 0, edge: None, whole: false, found: false };
+        let p = finish(page.clone(), &Setup { auto: true, ..SETUP }, (true, true)).unwrap();
+        assert_eq!((sof(&p.jpeg), p.gray, p.px, p.found), (Some((1275, 1754, 1)), true, (1275, 1754), true));
+        assert!(decode(&p.jpeg).unwrap().get_pixel(30, 30)[0] >= 253);
+        // pindai biasa: hanya pita yang dibuang, byte JPEG dibiarkan
+        let p = finish(page.clone(), &Setup { gray: false, ..SETUP }, (true, true)).unwrap();
+        assert_eq!((p.edge, p.found), (Some([0, 0, 1275, 1743]), false));
+        assert!(Arc::ptr_eq(&p.jpeg, &page.jpeg));
+        assert_eq!(finish(page, &SETUP, (false, false)).unwrap().edge, None);
+    }
+
+    #[test]
+    fn auto_abu_abu_meminta_warna_seluruh_kaca() {
+        let (s, log) = fake(201, false);
+        let p = s.page(&Setup { w: 100.0, h: 100.0, auto: true, ..SETUP }, &AtomicBool::new(false)).unwrap().unwrap();
+        assert!(p.gray && !p.found);
+        let log = log.lock().unwrap();
+        assert!(log[1].contains("<scan:ColorMode>RGB24</scan:ColorMode>"));
+        assert!(log[1].contains("<pwg:Width>2000</pwg:Width><pwg:Height>3508</pwg:Height>"));
+    }
+
+    #[test]
+    fn pdf_potong_dan_putar() {
+        // 100 dpi; potongan 200 x 300 mulai (100, 150), tanda 20 x 20 di keempat pojoknya
+        let [x, y, w, h] = [100u32, 150, 200, 300];
+        let marks = [(x, y, 0u8), (x + w - 20, y, 60), (x, y + h - 20, 120), (x + w - 20, y + h - 20, 180)];
+        let img = RgbImage::from_fn(500, 600, |px, py| {
+            // tanda hitam di luar potongan, menempel di keempat sisinya
+            let outside = !(x..x + w).contains(&px) || !(y..y + h).contains(&py);
+            if outside && px + 30 >= x && px < x + w + 30 && py + 30 >= y && py < y + h + 30 {
+                return Rgb([0; 3]);
+            }
+            let mark = marks.iter().find(|m| (m.0..m.0 + 20).contains(&px) && (m.1..m.1 + 20).contains(&py));
+            Rgb([mark.map_or(255, |m| m.2); 3])
+        });
+        let mut jpeg = vec![];
+        JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
+        let page = Page { jpeg: Arc::new(jpeg), px: img.dimensions(), dpi: 100, gray: false, turn: 1, edge: Some([x, y, w, h]), whole: false, found: true };
+        let path = std::env::temp_dir().join(format!("cetakpas_potong_{}.pdf", std::process::id()));
+        std::fs::write(&path, pdf(std::slice::from_ref(&page))).unwrap();
+        let d = Doc::open(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let (got, want) = (d.size(0).unwrap(), page.size());
+        assert!((got.0 - want.0).abs() < 0.5 && (got.1 - want.1).abs() < 0.5, "{got:?}, harusnya {want:?}");
+        let out = d.compose(0, &Media::custom(want.0, want.1), [0.0; 4], Scale::Actual, 100).unwrap();
+        let (ow, oh) = out.dimensions();
+        assert!(ow.abs_diff(h) <= 1 && oh.abs_diff(w) <= 1);
+        // diputar searah jarum jam: kiri atas jadi kanan atas, dan seterusnya
+        for ((cx, cy), v) in [(ow - 10, 10), (ow - 10, oh - 10), (10, 10), (10, oh - 10)].into_iter().zip([0u8, 60, 120, 180]) {
+            assert!(out.get_pixel(cx, cy)[0].abs_diff(v) < 20, "pojok ({cx}, {cy})");
+        }
+        // selain keempat tanda, halaman putih: hitam di luar potongan tidak terlihat
+        let black = out.enumerate_pixels().filter(|(px, py, p)| p[0] < 30 && !(*px + 23 >= ow && *py < 23)).count();
+        assert_eq!(black, 0);
+    }
+
+    /// Cek gambar pindaian asli: CETAKPAS_GAMBAR="a.jpg;150;b.jpg;300" cargo test cek_gambar -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn cek_gambar() {
+        let list = std::env::var("CETAKPAS_GAMBAR").expect("isi CETAKPAS_GAMBAR");
+        for c in list.split(';').collect::<Vec<_>>().chunks(2) {
+            let (img, dpi) = (decode(&std::fs::read(c[0]).unwrap()).unwrap(), c[1].parse().unwrap());
+            let start = Instant::now();
+            let got = paper(&img, dpi);
+            let mm = got.map(|b| b.map(|v| v as f32 * 25.4 / dpi as f32));
+            println!("{:?} {dpi} dpi: pita {:?}, kertas {got:?} px = {mm:?} mm | {:.1?}", img.dimensions(), band(&img, dpi), start.elapsed());
+            let big = imageops::resize(&img, img.width() * 600 / dpi, img.height() * 600 / dpi, imageops::FilterType::Nearest);
+            let start = Instant::now();
+            let got = paper(&big, 600);
+            println!("  diperbesar ke 600 dpi {:?}: {got:?} | {:.1?}", big.dimensions(), start.elapsed());
+            for i in 0..14 {
+                let y = img.height() - 1 - i * dpi / 100;
+                let mut v: Vec<u8> = (0..64).map(|x| img.get_pixel(x * img.width() / 64, y)[0]).collect();
+                v.sort_unstable();
+                println!("  baris -{}: {} {} {}", img.height() - y, v[6], v[32], v[57]);
+            }
+        }
+    }
+
     /// Memindai sungguhan: CETAKPAS_HOST=ip cargo test pindai_asli -- --ignored --nocapture
     #[test]
     #[ignore]
     fn pindai_asli() {
         let s = Scanner { host: std::env::var("CETAKPAS_HOST").expect("isi CETAKPAS_HOST") };
         let start = Instant::now();
-        let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi: 150, auto: false }, &AtomicBool::new(false)).unwrap().unwrap();
+        let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi: 150, auto: true }, &AtomicBool::new(false)).unwrap().unwrap();
         let took = start.elapsed();
         let path = std::env::temp_dir().join("cetakpas_pindai_asli.pdf");
         std::fs::write(&path, pdf(std::slice::from_ref(&p))).unwrap();
         println!("{} | {:?} px, {} dpi, gray {}, {} byte | {took:.1?}", path.display(), p.px, p.dpi, p.gray, p.jpeg.len());
+        println!("kertas ditemukan {}: {:?} px = {:?} mm", p.found, p.edge, p.size());
         assert_eq!(Doc::open(&path).unwrap().pages(), 1);
     }
 }

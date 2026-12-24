@@ -394,7 +394,7 @@ mod tests {
 
     fn pindai(v: &mut ScanView, dpi: u32, replace: Option<usize>) {
         v.busy = Some(Busy { cancel: Default::default(), replace, stay: false });
-        let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false };
+        let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false, found: false };
         v.finish(Ok(Some((page, RgbImage::new(1, 1))))).unwrap();
     }
 
