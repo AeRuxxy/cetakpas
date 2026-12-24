@@ -188,7 +188,7 @@ impl ScanView {
         });
         let why = match self.dpi {
             150 => "Berkas kecil, cukup untuk dibaca di layar",
-            600 => "Untuk foto atau tulisan sangat kecil, lebih lama",
+            600 => "Untuk foto atau tulisan sangat kecil, bisa 1 menit",
             _ => "Pas untuk catatan dan dicetak lagi",
         };
         ui.label(RichText::new(why).font(reg(12.0)).color(pal(ui).muted));
