@@ -12,33 +12,35 @@ Layar cetak, satu keputusan: **apakah hasil di kertas ini sudah benar untuk dice
 
 Layar pindai memakai susunan yang sama: setelan di kiri, halaman di tengah, tombol di bawah. Tombol Pindai halaman selalu paling kanan karena ditekan berulang kali, jadi tempatnya tidak boleh pindah saat tombol Simpan muncul. Halaman yang belum disimpan tetap ada saat kembali ke menu, dan menutup jendela bertanya dulu.
 
-Pengguna: mahasiswa yang mencetak bahan kuliah di printer rumahan dengan kertas selain A4. Rasanya seperti aplikasi pendamping printer: lapang, sudut lembut, tidak kaku, dengan wajah sendiri. Intensitas: ENERGY 2, RHYTHM 2, MOTION 1.
+Pengguna: mahasiswa yang mencetak bahan kuliah di printer rumahan dengan kertas selain A4. Rasanya seperti meja gambar yang rapi: tenang, teliti, dan mudah dibaca, dengan wajah sendiri. Intensitas: ENERGY 2, RHYTHM 2, MOTION 1.
 
 ## Ciri khas
 
-Kertas digambar seperti gambar teknik: garis ukuran dalam mm, dan arsiran pada tepi yang tidak terjangkau printer. Arsiran berarti "tinta tidak sampai di sini", tidak pernah dipakai sebagai hiasan. Logo memakai bentuk yang sama.
+Kertas digambar seperti gambar teknik: garis ukuran dalam mm dengan garis miring di ujungnya, dan arsiran pada tepi yang tidak terjangkau printer. Arsiran berarti "tinta tidak sampai di sini", tidak pernah dipakai sebagai hiasan. Logo di menu sama dengan ikon aplikasi: lembar di antara empat sudut.
 
 Tanda sudut di kiri atas kertas kosong dan di gambar menu berarti "rapatkan kertas ke sudut ini di kaca scanner". Di layar pindai tidak ada arsiran.
 
 ## Warna
 
-- Latar abu-abu dingin sangat muda, kartu putih bergaris rambut: kelompok terbaca tanpa bayangan. Tema gelap memakai padanannya.
+- Latar abu-abu dingin sangat muda, kartu putih bergaris rambut: kelompok terbaca tanpa bayangan. Di tema gelap, makin tinggi letaknya makin terang: panggung, latar, kartu, lalu kontrol.
 - Satu aksen biru (keluarga biru lama, sedikit lebih terang), untuk tombol utama, fokus, sisi kertas yang akan dicetak, dan tanda sudut scanner. Bukan biru merek mana pun.
 - Jingga hanya untuk isi terpotong, tinta menipis, dan pindaian yang belum disimpan, merah untuk gangguan, hijau untuk siap atau selesai.
 - Batang tinta warna dibagi sian, magenta, dan kuning karena ketiganya satu kartrid: persennya satu. Kuningnya tua di tema terang supaya tetap terlihat di jalurnya. Tinta hampir habis menjadi satu batang jingga.
-- Tema terang, gelap, atau mengikuti Windows. Kertas selalu putih di semua tema.
+- Tema gelap adalah bawaan untuk pemakai baru; terang dan mengikuti Windows bisa dipilih, dan pilihan yang tersimpan tidak diubah. Kertas selalu putih di semua tema.
 - Kontras teks minimal 4,5:1, garis kontrol dan batang tinta 3:1, dijaga oleh tes `kontras_kedua_tema`.
 
 ## Huruf dan bentuk
 
 - Segoe UI: huruf Windows sendiri, terbaca di ukuran kecil dan tidak perlu disertakan.
-- Ukuran: isi 14 supaya nyaman dibaca, catatan 12,5, judul kelompok 15, judul layar 20 supaya jelas sedang di mana, nama printer 22 karena itu hal pertama yang dicek.
-- Radius 8 untuk kontrol, 14 untuk kartu dan ubin, 12 untuk dialog, 0 untuk kertas: sudut membedakan kontrol, kelompok, dan benda nyata. Bentuk pil hanya di batang tinta yang tipis.
+- Consolas untuk angka ukuran (mm) dan persen tinta di menu: lebarnya tetap dan terasa seperti gambar teknik.
+- Ukuran: isi 14 supaya nyaman dibaca, catatan 12,5, judul kelompok 15, judul layar 20 supaya jelas sedang di mana, nama printer dan judul ubin 18 karena itu yang pertama dicari di menu.
+- Radius 6 untuk kontrol, 10 untuk kartu, ubin, dan dialog, 0 untuk kertas: sudut membedakan kontrol, kelompok, dan benda nyata. Bentuk pil hanya di batang tinta yang tipis.
 - Tinggi kontrol 36, tombol utama 44, tombol ikon 34: mudah dikenai.
-- Tombol sekunder berisi lembut tanpa garis supaya tombol utama menonjol. Kotak isian dan pilihan tetap bergaris jelas. Pilihan berderet yang terpilih berwarna kartu, bergaris, dan tebal, jadi tidak hanya dibedakan warna.
+- Tombol sekunder berisi lembut tanpa garis supaya tombol utama menonjol. Kotak isian dan pilihan tetap bergaris jelas. Pilihan berderet duduk di jalur cekung; yang terpilih terangkat, bergaris, dan tebal, jadi tidak hanya dibedakan warna.
 - Setelan dikelompokkan dalam kartu terpisah, satu lapis saja, supaya urutan keputusan terlihat.
 - Ubin menu besar karena itu satu-satunya pilihan di sana; tiap ubin satu kontrol.
-- Gambar printer dibuat generik (serbaguna dengan kaca datar) supaya kartu printer mudah dikenali tanpa meniru produk mana pun.
+- Kartu printer satu baris saja, supaya dua ubin di bawahnya yang menonjol. Gambar printernya garis tipis dan generik, tidak meniru produk mana pun.
+- Panggung menempel ke tepi jendela dan dipisah garis rambut dari panel, tanpa sudut membulat.
 - Bayangan hanya untuk benda yang benar-benar di atas: kertas, daftar pilihan, dialog.
 - Ikon hanya panah, tambah, dan kurang.
 

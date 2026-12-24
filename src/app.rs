@@ -96,7 +96,7 @@ fn config() -> Option<PathBuf> {
 
 /// Lebar kartu setelan dan isinya.
 pub const CARD: f32 = 336.0;
-pub const INNER: f32 = CARD - 34.0;
+pub const INNER: f32 = CARD - 26.0;
 /// Isi baris di samping label.
 pub const FIELD: f32 = INNER - 94.0;
 
@@ -163,7 +163,7 @@ impl App {
         let mut saved = saved.lines().map(str::to_string);
         let mut next = || saved.next().unwrap_or_default();
         let (host, known, key, theme) = (next(), next(), next(), next());
-        let theme = THEMES.iter().find(|t| t.1 == theme).map_or(ThemePreference::System, |t| t.0);
+        let theme = THEMES.iter().find(|t| t.1 == theme).map_or(ThemePreference::Dark, |t| t.0);
         cc.egui_ctx.set_theme(theme);
         let mut a = App {
             viewer: worker::viewer(out.clone()),
@@ -500,6 +500,9 @@ impl App {
         ui.allocate_ui_with_layout(vec2(ui.available_width(), HEADER), Layout::left_to_right(Align::Center), |ui| {
             ui.set_height(HEADER);
             if self.mode == Mode::Menu {
+                let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+                logo(ui.painter(), r);
+                ui.add_space(2.0);
                 label(ui, "CetakPas", semi(20.0), pl.text);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.themes(ui));
                 return;
@@ -525,6 +528,9 @@ impl App {
 
     fn themes(&mut self, ui: &mut Ui) {
         let old = self.theme;
+        // tidak bergaris: ini setelan kecil, bukan pilihan utama di menu
+        let w = &mut ui.visuals_mut().widgets;
+        (w.inactive.bg_stroke, w.inactive.weak_bg_fill) = (Stroke::NONE, Color32::TRANSPARENT);
         let box_ = dropdown("tema", 132.0, theme_name(old).into()).show_ui(ui, |ui| {
             for (t, n) in THEMES {
                 ui.selectable_value(&mut self.theme, t, n);
@@ -551,12 +557,12 @@ impl App {
         let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() && on, FADE);
         if !online {
             let fill = if resp.is_pointer_button_down_on() { pl.active } else { pl.control.lerp_to_gamma(pl.hover, t) };
-            ui.painter().rect_filled(r, 8, fill);
+            ui.painter().rect_filled(r, R, fill);
         }
         ui.painter().circle_filled(pos2(r.left() + 16.0, r.center().y), 4.0, dot);
         ui.painter().galley(pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0), g, pl.text);
         if resp.has_focus() {
-            focus_ring(ui, r, 8);
+            focus_ring(ui, r, R);
         }
         if online {
             resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
@@ -575,42 +581,41 @@ impl App {
         let pl = pal(ui);
         let idle = self.idle();
         card_frame(pl).show(ui, |ui| {
-            let w = ui.available_width();
             let inks = self.inks();
-            let ink_w = if inks.is_empty() { 0.0 } else { 216.0 };
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 20.0;
-                let (r, _) = ui.allocate_exact_size(vec2(152.0, 128.0), Sense::hover());
+            let tail = 124.0 + if inks.is_empty() { 0.0 } else { INK + 20.0 };
+            let mid = ui.available_width() - 56.0 - 16.0 - 20.0 - tail;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let (r, _) = ui.allocate_exact_size(vec2(56.0, 48.0), Sense::hover());
                 printer_art(ui.painter(), r, pl);
-                let mid = w - 152.0 - 20.0 - if ink_w > 0.0 { ink_w + 20.0 } else { 0.0 };
                 ui.vertical(|ui| {
                     ui.set_width(mid);
-                    ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                    ui.add_space(8.0);
+                    ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
                     let (dot, title, _, state) = self.status(pl);
-                    ui.add(Label::new(RichText::new(title).font(semi(22.0)).color(pl.text)).wrap());
+                    ui.add(Label::new(RichText::new(title).font(semi(18.0)).color(pl.text)).wrap());
                     if !state.is_empty() {
                         ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             let (r, _) = ui.allocate_exact_size(vec2(8.0, 20.0), Sense::hover());
                             ui.painter().circle_filled(r.center(), 4.0, dot);
                             ui.add(Label::new(RichText::new(state).font(reg(14.0)).color(pl.text2)).wrap());
                         });
                     }
-                    ui.add_space(4.0);
-                    if button(ui, "Ganti printer", 0.0, 36.0, if self.show_ip { Kind::Picked } else { Kind::Plain }, idle).clicked() {
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 20.0;
+                    if button(ui, "Ganti printer", 124.0, 36.0, if self.show_ip { Kind::Picked } else { Kind::Plain }, idle).clicked() {
                         self.show_ip = !self.show_ip;
                     }
+                    if !inks.is_empty() {
+                        ui.allocate_ui_with_layout(vec2(INK, 22.0 * inks.len() as f32), Layout::top_down(Align::Min), |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (n, v) in &inks {
+                                ink_large(ui, n, *v);
+                            }
+                        });
+                    }
                 });
-                if ink_w > 0.0 {
-                    ui.vertical(|ui| {
-                        ui.set_width(ink_w);
-                        ui.spacing_mut().item_spacing.y = 6.0;
-                        ui.add_space(16.0);
-                        for (n, v) in &inks {
-                            ink_large(ui, n, *v);
-                        }
-                    });
-                }
             });
             if self.show_ip {
                 ui.add_space(4.0);
@@ -662,7 +667,7 @@ impl App {
 
     fn menu(&mut self, ui: &mut Ui) {
         let id = Id::unique("tinggi-menu");
-        let last: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(440.0);
+        let last: f32 = ui.data(|d| d.get_temp(id)).unwrap_or(380.0);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let space = ((ui.available_height() - last) / 2.0).max(0.0);
             let w = ui.available_width().min(860.0);
@@ -691,15 +696,15 @@ impl App {
         ui.add_space(4.0);
         let unsaved = self.scan.unsaved().then(|| self.scan.unsaved_text());
         // ubin ikut membesar di jendela tinggi
-        let art = (ui.ctx().content_rect().height() - 470.0).clamp(130.0, 180.0);
+        let high = (ui.ctx().content_rect().height() * 0.34).clamp(200.0, 260.0);
         let half = (w - 12.0) / 2.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            if tile(ui, vec2(half, art + 80.0), "Cetak berkas", "PDF, PNG, atau JPG ke semua ukuran kertas printer", pl.text2, print_art).clicked() {
+            if tile(ui, vec2(half, high), "Cetak berkas", "PDF, PNG, atau JPG ke semua ukuran kertas printer", pl.text2, print_art).clicked() {
                 self.go(Mode::Print);
             }
             let (sub, ink) = unsaved.as_deref().map_or(("Kertas di kaca scanner menjadi satu berkas PDF", pl.text2), |t| (t, pl.warn_ink));
-            if tile(ui, vec2(half, art + 80.0), "Pindai ke PDF", sub, ink, scan_art).clicked() {
+            if tile(ui, vec2(half, high), "Pindai ke PDF", sub, ink, scan_art).clicked() {
                 self.go(Mode::Scan);
             }
         });
@@ -839,7 +844,7 @@ impl App {
                 segments(ui, "Halaman", FIELD, &mut self.parity, &[(Parity::All, "Semua"), (Parity::Odd, "Ganjil"), (Parity::Even, "Genap")]);
             });
             row(ui, "Rentang", |ui, id| {
-                ui.add(field(&mut self.range, "semua, mis. 1-3,5", FIELD - 20.0, pl.muted)).labelled_by(id);
+                ui.add(field(&mut self.range, "semua, mis. 1-3,5", FIELD, pl.muted)).labelled_by(id);
             });
             if self.file.is_some() {
                 if let Err(e) = self.pages() {
@@ -847,7 +852,7 @@ impl App {
                 }
             }
             row(ui, "Salinan", |ui, _id| {
-                Frame::new().fill(pl.raised).stroke(Stroke::new(1.0, pl.border)).corner_radius(8).show(ui, |ui| {
+                Frame::new().fill(pl.raised).stroke(Stroke::new(1.0, pl.border)).corner_radius(R).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         if icon_button(ui, Icon::Minus, "Kurangi salinan", self.copies > 1).clicked() {
@@ -967,8 +972,8 @@ impl App {
         if m[2] >= 10.0 {
             let x = r.right() + 12.0;
             p.line_segment([pos2(x, inner.bottom()), pos2(x, r.bottom())], s);
-            let (f, c) = if self.clip[2] { (semi(12.0), pl.warn_ink) } else { (reg(12.5), pl.text2) };
-            p.text(pos2(x + 5.0, strips[2].center().y), Align2::LEFT_CENTER, format!("{} mm", mm(m[2])), f, c);
+            let c = if self.clip[2] { pl.warn_ink } else { pl.text2 };
+            p.text(pos2(x + 5.0, strips[2].center().y), Align2::LEFT_CENTER, format!("{} mm", mm(m[2])), num(12.5), c);
         }
 
         if self.file.is_none() {
@@ -989,7 +994,7 @@ impl App {
         let w = ui.available_width().min(560.0);
         ui.horizontal(|ui| {
             ui.add_space((ui.available_width() - w) / 2.0);
-            Frame::new().fill(pl.warn_bg).corner_radius(8).inner_margin(Margin::symmetric(10, 3)).show(ui, |ui| {
+            Frame::new().fill(pl.warn_bg).corner_radius(R).inner_margin(Margin::symmetric(10, 3)).show(ui, |ui| {
                 ui.set_width(w - 22.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1160,7 +1165,7 @@ impl eframe::App for App {
         }
 
         let pl = pal(ui);
-        egui::Panel::top("kepala").exact_size(HEADER).frame(Frame::new().fill(pl.panel).inner_margin(Margin::symmetric(16, 0))).show_separator_line(false).show(ui, |ui| self.header(ui));
+        egui::Panel::top("kepala").exact_size(HEADER).frame(Frame::new().fill(pl.panel).inner_margin(Margin::symmetric(16, 0))).show_separator_line(self.mode != Mode::Menu).show(ui, |ui| self.header(ui));
         match self.mode {
             Mode::Menu => {
                 let frame = Frame::new().fill(pl.panel).inner_margin(Margin::symmetric(16, 4));
@@ -1194,27 +1199,35 @@ impl eframe::App for App {
     }
 }
 
-/// Garis ukuran gambar teknik di atas dan kiri kertas.
+/// Garis ukuran gambar teknik di atas dan kiri kertas: ujungnya ditandai garis miring, angka tegaknya sejajar garis.
 pub fn dimensions(p: &Painter, r: Rect, w: f32, h: f32, pl: &Pal) {
-    let s = Stroke::new(1.0, pl.border_strong);
+    let s = Stroke::new(1.0, pl.border);
     let (y, x) = (r.top() - 12.0, r.left() - 12.0);
+    let tick = |q: Pos2| p.line_segment([q + vec2(-3.5, 3.5), q + vec2(3.5, -3.5)], Stroke::new(1.5, pl.border_strong));
     for q in [r.left(), r.right()] {
         p.line_segment([pos2(q, r.top() - 4.0), pos2(q, r.top() - 18.0)], s);
+        tick(pos2(q, y));
     }
     for q in [r.top(), r.bottom()] {
         p.line_segment([pos2(r.left() - 4.0, q), pos2(r.left() - 18.0, q)], s);
+        tick(pos2(x, q));
     }
-    let t = p.text(pos2(r.center().x, y), Align2::CENTER_CENTER, format!("{} mm", mm(w)), reg(12.5), pl.text2);
-    p.line_segment([pos2(r.left(), y), pos2(t.left() - 6.0, y)], s);
-    p.line_segment([pos2(t.right() + 6.0, y), pos2(r.right(), y)], s);
-    let t = p.text(pos2(r.left() - 6.0, r.center().y), Align2::RIGHT_CENTER, format!("{} mm", mm(h)), reg(12.5), pl.text2);
-    p.line_segment([pos2(x, r.top()), pos2(x, t.top() - 4.0)], s);
-    p.line_segment([pos2(x, t.bottom() + 4.0), pos2(x, r.bottom())], s);
+    let text = |v: f32| p.layout_no_wrap(format!("{} mm", mm(v)), num(12.5), pl.text2);
+    let g = text(w);
+    let (half, c) = (g.size() / 2.0, r.center());
+    p.line_segment([pos2(r.left(), y), pos2(c.x - half.x - 6.0, y)], s);
+    p.line_segment([pos2(c.x + half.x + 6.0, y), pos2(r.right(), y)], s);
+    p.galley((pos2(c.x, y) - half).round(), g, pl.text2);
+    let g = text(h);
+    let half = g.size() / 2.0;
+    p.line_segment([pos2(x, r.top()), pos2(x, c.y - half.x - 6.0)], s);
+    p.line_segment([pos2(x, c.y + half.x + 6.0), pos2(x, r.bottom())], s);
+    p.add(epaint::TextShape::new(pos2(x - half.y, c.y + half.x).round(), g, pl.text2).with_angle(-std::f32::consts::FRAC_PI_2));
 }
 
 pub fn modal(ctx: &Context, id: &str) -> Modal {
     let pl = if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT };
-    let look = Frame::new().fill(pl.raised).stroke(Stroke::new(1.0, pl.line)).shadow(pl.shadow()).corner_radius(12).inner_margin(24);
+    let look = Frame::new().fill(pl.raised).stroke(Stroke::new(1.0, pl.line)).shadow(pl.shadow()).corner_radius(CARD_R).inner_margin(24);
     Modal::new(Id::unique(id)).backdrop_color(Color32::from_black_alpha(120)).frame(look)
 }
 
@@ -1235,21 +1248,21 @@ fn field<'a>(s: &'a mut String, hint: &str, w: f32, ink: Color32) -> TextEdit<'a
 const HEADER: f32 = 60.0;
 
 fn card_frame(pl: &Pal) -> Frame {
-    Frame::new().fill(pl.raised).stroke(Stroke::new(1.0, pl.line)).corner_radius(14).inner_margin(16)
+    Frame::new().fill(pl.raised).stroke(Stroke::new(1.0, pl.line)).corner_radius(CARD_R).inner_margin(12)
 }
 
 pub fn side_panel(id: &'static str, pl: &Pal) -> egui::Panel {
-    let frame = Frame::new().fill(pl.panel).inner_margin(Margin { left: 16, right: 12, top: 4, bottom: 8 });
-    egui::Panel::left(id).exact_size(CARD + 28.0).resizable(false).show_separator_line(false).frame(frame)
+    let frame = Frame::new().fill(pl.panel).inner_margin(Margin { left: 16, right: 12, top: 12, bottom: 8 });
+    egui::Panel::left(id).exact_size(CARD + 28.0).resizable(false).frame(frame)
 }
 
 pub fn bottom_panel(id: &'static str, pl: &Pal) -> egui::Panel {
     let frame = Frame::new().fill(pl.panel).inner_margin(Margin::symmetric(16, 0));
-    egui::Panel::bottom(id).exact_size(68.0).show_separator_line(false).frame(frame)
+    egui::Panel::bottom(id).exact_size(68.0).frame(frame)
 }
 
 pub fn stage_frame(pl: &Pal) -> Frame {
-    Frame::new().fill(pl.stage).corner_radius(14).inner_margin(Margin::symmetric(14, 8)).outer_margin(Margin { left: 0, right: 16, top: 4, bottom: 0 })
+    Frame::new().fill(pl.stage).inner_margin(Margin::symmetric(16, 8))
 }
 
 /// Satu kelompok setelan dalam kartunya sendiri.
@@ -1282,11 +1295,11 @@ fn back(ui: &mut Ui, on: bool) -> Response {
     let fill = if resp.is_pointer_button_down_on() && on { pl.active } else { pl.control.lerp_to_gamma(pl.hover, t) };
     let ink = if on { pl.text } else { pl.muted };
     let p = ui.painter();
-    p.rect_filled(r, 8, if on { fill } else { pl.disabled });
+    p.rect_filled(r, R, if on { fill } else { pl.disabled });
     draw(p, Icon::Left, pos2(r.left() + 18.0, r.center().y), ink);
     p.text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, "Menu", reg(14.0), ink);
     if resp.has_focus() {
-        focus_ring(ui, r, 8);
+        focus_ring(ui, r, R);
     }
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, on, "Menu"));
     if on { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp }
@@ -1330,33 +1343,42 @@ fn ink_small(ui: &mut Ui, name: &str, pct: i32) {
     ui.add_space(8.0);
 }
 
+/// Lebar baris tinta di kartu printer.
+const INK: f32 = 216.0;
+
 fn ink_large(ui: &mut Ui, name: &str, pct: i32) {
     let pl = pal(ui);
     let (color, title, value, low) = ink_text(name, pct);
     let (ink, font) = if low { (pl.warn_ink, semi(14.0)) } else { (pl.text2, reg(14.0)) };
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(vec2(INK, 22.0), Sense::hover());
     let p = ui.painter();
-    p.text(r.min, Align2::LEFT_TOP, title, font.clone(), ink);
-    p.text(r.right_top(), Align2::RIGHT_TOP, &value, font, ink);
-    ink_bar(p, Rect::from_min_size(r.min + vec2(0.0, 23.0), vec2(r.width(), 8.0)), color, low, pct, pl);
+    p.text(r.left_center(), Align2::LEFT_CENTER, title, font, ink);
+    p.text(r.right_center(), Align2::RIGHT_CENTER, &value, num(13.0), ink);
+    ink_bar(p, Rect::from_center_size(r.center() + vec2(8.0, 0.0), vec2(112.0, 6.0)), color, low, pct, pl);
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{title} {value}")));
 }
 
-/// Printer serbaguna rumahan yang umum: kertas di belakang, tutup kaca, badan, dan lembar yang keluar.
+/// Logo yang sama dengan aset/ikon.png: lembar di antara empat sudut.
+fn logo(p: &Painter, r: Rect) {
+    p.rect_filled(r, R, LIGHT.accent);
+    let s = Stroke::new(1.5, Color32::WHITE);
+    let c = r.shrink(4.5);
+    for (o, x, y) in [(c.left_top(), 4.0, 4.0), (c.right_top(), -4.0, 4.0), (c.left_bottom(), 4.0, -4.0), (c.right_bottom(), -4.0, -4.0)] {
+        p.line(vec![o + vec2(x, 0.0), o, o + vec2(0.0, y)], s);
+    }
+    p.rect_filled(Rect::from_center_size(r.center(), vec2(10.0, 14.0)), 0.0, Color32::WHITE);
+}
+
+/// Printer serbaguna rumahan yang umum, digambar garis saja.
 fn printer_art(p: &Painter, r: Rect, pl: &Pal) {
     let at = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(r.min + vec2(x0, y0), r.min + vec2(x1, y1));
-    let edge = Stroke::new(1.0, pl.border);
-    p.rect(at(38.0, 4.0, 114.0, 56.0), 2, Color32::WHITE, edge, StrokeKind::Inside);
-    p.rect(at(12.0, 40.0, 140.0, 62.0), CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }, pl.control, edge, StrokeKind::Inside);
-    p.rect(at(4.0, 58.0, 148.0, 100.0), 8, pl.hover, edge, StrokeKind::Inside);
-    for x in [112.0, 122.0, 132.0] {
-        p.circle_filled(r.min + vec2(x, 68.0), 2.5, pl.text2);
-    }
-    p.rect_filled(at(28.0, 78.0, 124.0, 86.0), 3, pl.border_strong);
-    p.rect(at(36.0, 83.0, 116.0, 122.0), 0, Color32::WHITE, edge, StrokeKind::Inside);
-    for (i, x) in [104.0, 104.0, 84.0].into_iter().enumerate() {
-        let y = r.top() + 95.0 + i as f32 * 8.0;
-        p.line_segment([pos2(r.left() + 46.0, y), pos2(r.left() + x, y)], Stroke::new(1.5, LIGHT.border_off));
+    let s = Stroke::new(1.5, pl.text2);
+    p.rect_stroke(at(14.0, 2.0, 42.0, 16.0), 0, s, StrokeKind::Inside);
+    p.rect(at(3.0, 14.0, 53.0, 36.0), 4, pl.raised, s, StrokeKind::Inside);
+    p.circle_filled(r.min + vec2(46.0, 20.5), 1.5, pl.text2);
+    p.rect(at(12.0, 27.0, 44.0, 46.0), 0, pl.raised, s, StrokeKind::Inside);
+    for (y, x) in [(34.0, 38.0), (39.0, 31.0)] {
+        p.line_segment([r.min + vec2(18.0, y), r.min + vec2(x, y)], s);
     }
 }
 
@@ -1382,25 +1404,28 @@ fn tile(ui: &mut Ui, size: Vec2, title: &str, sub: &str, ink: Color32, art: fn(&
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), FADE);
     let fill = if resp.is_pointer_button_down_on() { pl.control } else { pl.raised.lerp_to_gamma(pl.hover, t) };
     let p = ui.painter();
-    p.rect(r, 14, fill, Stroke::new(1.0, pl.line.lerp_to_gamma(pl.border, t)), StrokeKind::Inside);
-    let panel = Rect::from_min_max(r.min + vec2(8.0, 8.0), pos2(r.right() - 8.0, r.bottom() - 72.0));
-    p.rect_filled(panel, 8, pl.tint);
-    art(p, panel, pl);
-    p.text(pos2(r.center().x, panel.bottom() + 24.0), Align2::CENTER_CENTER, title, semi(18.0), pl.text);
-    let mut job = egui::text::LayoutJob::simple(sub.into(), reg(14.0), ink, size.x - 24.0);
-    job.halign = Align::Center;
-    p.galley(pos2(r.center().x, panel.bottom() + 40.0), p.layout_job(job), ink);
+    p.rect(r, CARD_R, fill, Stroke::new(1.0, pl.line.lerp_to_gamma(pl.border, t)), StrokeKind::Inside);
+    let pic = Rect::from_min_size(r.min + vec2(16.0, 16.0), vec2(size.y * 0.68, size.y - 32.0));
+    art(p, pic, pl);
+    let x = pic.right() + 20.0;
+    let wrap = |t: &str, f, c| p.layout(t.into(), f, c, r.right() - 16.0 - x);
+    let (head, body) = (wrap(title, semi(18.0), pl.text), wrap(sub, reg(14.0), ink));
+    let y = r.center().y - (head.size().y + 6.0 + body.size().y) / 2.0;
+    let below = y + head.size().y + 6.0;
+    p.galley(pos2(x, y), head, pl.text);
+    p.galley(pos2(x, below), body, ink);
     if resp.has_focus() {
-        focus_ring(ui, r, 14);
+        focus_ring(ui, r, CARD_R);
     }
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{title}. {sub}")));
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// Lembar kecil berisi tulisan dan gambar, dengan tepi tak tercetak diarsir.
+/// Lembar B5 kecil dengan garis ukuran, dan tepi tak tercetak diarsir.
 fn print_art(p: &Painter, panel: Rect, pl: &Pal) {
     let h = panel.height() - 20.0;
-    let r = Rect::from_center_size(panel.center(), vec2(h * 182.0 / 257.0, h).round());
+    let r = Rect::from_min_size((panel.min + vec2(20.0, 20.0)).round(), vec2(h * 182.0 / 257.0, h).round());
+    dimensions(p, r, 182.0, 257.0, pl);
     p.add(pl.shadow().as_shape(r, 0));
     p.rect_filled(r, 0.0, Color32::WHITE);
     let inner = Rect::from_min_max(r.min + vec2(7.0, 7.0), r.max - vec2(7.0, 18.0));
@@ -1427,11 +1452,11 @@ fn print_art(p: &Painter, panel: Rect, pl: &Pal) {
 
 /// Kaca scanner dengan lembar didorong ke sudut kiri atas yang bertanda.
 fn scan_art(p: &Painter, panel: Rect, pl: &Pal) {
-    let h = panel.height() - 16.0;
-    let body = Rect::from_center_size(panel.center(), vec2(h * 0.86, h).round());
-    p.rect(body, 10, pl.control, Stroke::new(1.0, pl.border), StrokeKind::Inside);
+    let h = panel.height();
+    let body = Rect::from_center_size(panel.center(), vec2(h * 0.78, h).round());
+    p.rect(body, R, pl.control, Stroke::new(1.0, pl.border), StrokeKind::Inside);
     let glass = body.shrink(12.0);
-    p.rect(glass, 3, pl.tint, Stroke::new(1.0, pl.border_strong), StrokeKind::Inside);
+    p.rect(glass, 0, pl.track, Stroke::new(1.0, pl.border), StrokeKind::Inside);
     let sheet = Rect::from_min_size(glass.min + vec2(2.0, 2.0), (glass.size() * 0.76).round());
     p.rect_filled(sheet, 0.0, Color32::WHITE);
     for i in 0..5 {

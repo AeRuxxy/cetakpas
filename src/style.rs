@@ -17,8 +17,8 @@ pub struct Pal {
     pub active: Color32,
     /// Pilihan yang sedang terpilih.
     pub picked: Color32,
-    /// Bidang gambar di ubin menu.
-    pub tint: Color32,
+    /// Jalur cekung: pilihan berderet dan kaca di gambar scanner.
+    pub track: Color32,
     pub disabled: Color32,
     pub line: Color32,
     pub border: Color32,
@@ -51,7 +51,7 @@ pub const LIGHT: Pal = Pal {
     hover: c(0xDBE1EA),
     active: c(0xCDD5E1),
     picked: c(0xFFFFFF),
-    tint: c(0xE8EFFA),
+    track: c(0xE6EAF0),
     disabled: c(0xE9ECF1),
     line: c(0xDDE1E8),
     border: c(0x757C87),
@@ -75,28 +75,28 @@ pub const LIGHT: Pal = Pal {
     shadow: 50,
 };
 
-/// Panggung lebih terang dari latar supaya kertas putih tidak menyilaukan.
+/// Makin tinggi letaknya makin terang: panggung, latar, kartu, lalu kontrol.
 pub const DARK: Pal = Pal {
-    stage: c(0x2B2F36),
-    panel: c(0x15171B),
-    raised: c(0x21242A),
-    control: c(0x2C3038),
-    hover: c(0x353A44),
-    active: c(0x404652),
-    picked: c(0x454B56),
-    tint: c(0x1C2736),
-    disabled: c(0x262A30),
-    line: c(0x30343D),
-    border: c(0x8A919C),
-    border_strong: c(0xAEB4BF),
-    border_off: c(0x454A54),
-    text: c(0xF0F2F5),
-    text2: c(0xCBD0D8),
-    muted: c(0xA6ADB8),
-    accent: c(0x2F6FD0),
-    accent_hover: c(0x2862BB),
-    accent_active: c(0x20529E),
-    accent_subtle: c(0x1B2A45),
+    stage: c(0x0F1217),
+    panel: c(0x14171D),
+    raised: c(0x1C212B),
+    control: c(0x262C38),
+    hover: c(0x303847),
+    active: c(0x3B4455),
+    picked: c(0x2C3443),
+    track: c(0x12151B),
+    disabled: c(0x1F242E),
+    line: c(0x2A313D),
+    border: c(0x717B8B),
+    border_strong: c(0xA3ADBB),
+    border_off: c(0x3E4756),
+    text: c(0xF2F4F8),
+    text2: c(0xB8C0CC),
+    muted: c(0x9AA4B2),
+    accent: c(0x2B6FD6),
+    accent_hover: c(0x255FBA),
+    accent_active: c(0x1E4F9C),
+    accent_subtle: c(0x1A2A47),
     ok: c(0x4EC47B),
     warn: c(0xF08A3E),
     warn_bg: c(0x332414),
@@ -106,6 +106,10 @@ pub const DARK: Pal = Pal {
     cmy: [c(0x22B8D6), c(0xE6609F), c(0xE8C23A)],
     shadow: 110,
 };
+
+/// Sudut kontrol dan sudut kartu. Kertas selalu 0.
+pub const R: u8 = 6;
+pub const CARD_R: u8 = 10;
 
 pub fn pal(ui: &Ui) -> &'static Pal {
     if ui.visuals().dark_mode { &DARK } else { &LIGHT }
@@ -125,6 +129,11 @@ pub fn reg(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
+/// Angka ukuran dan persen: lebarnya tetap, jadi tidak bergeser saat berubah.
+pub fn num(size: f32) -> FontId {
+    FontId::monospace(size)
+}
+
 pub fn install(ctx: &Context) {
     let mut f = FontDefinitions::default();
     let base = f.families[&FontFamily::Proportional].clone();
@@ -139,6 +148,12 @@ pub fn install(ctx: &Context) {
                 semi_list.push(name.to_string());
             }
         }
+    }
+    if let Ok(b) = std::fs::read(format!("{win}\\Fonts\\consola.ttf")) {
+        // Consolas duduk lebih tinggi daripada Segoe UI di sebelahnya
+        let tweak = FontTweak { y_offset_factor: 0.15, ..Default::default() };
+        f.font_data.insert("consolas".into(), std::sync::Arc::new(FontData::from_owned(b).tweak(tweak)));
+        f.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "consolas".into());
     }
     semi_list.extend(base);
     f.families.insert(FontFamily::Name("semi".into()), semi_list);
@@ -158,11 +173,11 @@ pub fn install(ctx: &Context) {
             v.override_text_color = Some(p.text);
             v.panel_fill = p.panel;
             v.window_fill = p.raised;
-            v.window_corner_radius = CornerRadius::same(12);
+            v.window_corner_radius = CornerRadius::same(CARD_R);
             v.window_stroke = Stroke::new(1.0, p.line);
             v.extreme_bg_color = p.raised;
             v.popup_shadow = p.shadow();
-            v.menu_corner_radius = CornerRadius::same(8);
+            v.menu_corner_radius = CornerRadius::same(R);
             v.selection.bg_fill = p.accent_subtle;
             v.selection.stroke = Stroke::new(1.5, p.accent);
             let w = &mut v.widgets;
@@ -177,7 +192,7 @@ pub fn install(ctx: &Context) {
                 x.weak_bg_fill = fill;
                 x.bg_stroke = Stroke::new(1.0, line);
                 x.fg_stroke = Stroke::new(1.0, p.text);
-                x.corner_radius = CornerRadius::same(8);
+                x.corner_radius = CornerRadius::same(R);
                 x.expansion = 0.0;
             }
         });
@@ -240,7 +255,7 @@ fn control(ui: &mut Ui, text: &str, icon: Option<Icon>, w: f32, h: f32, kind: Ki
         Kind::Ghost => (pick(none, c.hover, c.active), none, c.text),
         Kind::Picked => (c.picked, c.border, c.text),
     };
-    let radius = if h < 32.0 { 6 } else { 8 };
+    let radius = if h < 32.0 { R - 2 } else { R };
     let p = ui.painter();
     p.rect(rect, radius, fill, Stroke::new(1.0, line), StrokeKind::Inside);
     match icon {
@@ -290,7 +305,7 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, group: &str, w: f32, cur: &mut
     let mut changed = false;
     let wide: Vec<f32> = items.iter().map(|i| ui.painter().layout_no_wrap(i.1.into(), semi(13.0), Color32::PLACEHOLDER).size().x).collect();
     let spare = (w - 6.0 - wide.iter().sum::<f32>()) / items.len() as f32;
-    Frame::new().fill(pal(ui).control).corner_radius(8).inner_margin(3).show(ui, |ui| {
+    Frame::new().fill(pal(ui).track).corner_radius(R).inner_margin(3).show(ui, |ui| {
         ui.spacing_mut().interact_size.y = 30.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -339,7 +354,7 @@ mod tests {
     #[test]
     fn kontras_kedua_tema() {
         for (n, p) in [("terang", &LIGHT), ("gelap", &DARK)] {
-            for bg in [p.panel, p.stage, p.raised, p.control, p.hover, p.active, p.picked, p.accent_subtle] {
+            for bg in [p.panel, p.stage, p.raised, p.control, p.hover, p.active, p.picked, p.track, p.accent_subtle] {
                 assert!(ratio(p.text, bg) >= 4.5 && ratio(p.text2, bg) >= 4.5, "{n} teks di {bg:?}");
             }
             let [cyan, magenta, yellow] = p.cmy;
@@ -348,7 +363,7 @@ mod tests {
                 (p.ok, p.panel, 4.5), (p.warn_ink, p.panel, 4.5), (p.warn_ink, p.raised, 4.5), (p.warn_ink, p.hover, 4.5), (p.warn_ink, p.control, 4.5), (p.warn_ink, p.warn_bg, 4.5), (p.warn_ink, p.stage, 4.5),
                 (p.err_ink, p.panel, 4.5), (p.err_ink, p.raised, 4.5),
                 (Color32::WHITE, p.accent, 4.5), (Color32::WHITE, p.accent_hover, 4.5), (Color32::WHITE, p.accent_active, 4.5),
-                (p.border, p.panel, 3.0), (p.border, p.raised, 3.0), (p.border, p.control, 3.0), (p.border, p.stage, 2.4), (p.border_strong, p.stage, 3.0),
+                (p.border, p.panel, 3.0), (p.border, p.raised, 3.0), (p.border, p.control, 3.0), (p.border, p.track, 3.0), (p.muted, p.track, 4.5), (p.border, p.stage, 2.4), (p.border_strong, p.stage, 3.0),
                 (p.accent, p.panel, 3.0), (p.accent, p.raised, 3.0),
                 (p.warn, p.panel, 3.0), (p.err, p.panel, 3.0), (p.err, p.raised, 3.0), (p.ok, p.raised, 3.0),
                 // batang tinta terhadap jalurnya

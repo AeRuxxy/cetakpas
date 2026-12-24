@@ -328,7 +328,7 @@ impl ScanView {
             centered(&p, pos2(c.x, c.y + 8.0), r.width() - 16.0, t, semi(14.0), LIGHT.text);
         } else {
             let o = r.left_top() + vec2(8.0, 8.0);
-            p.line(vec![o + vec2(0.0, 20.0), o, o + vec2(20.0, 0.0)], Stroke::new(2.0, LIGHT.border_strong));
+            p.line(vec![o + vec2(0.0, 20.0), o, o + vec2(20.0, 0.0)], Stroke::new(2.5, LIGHT.accent));
             let w = r.width() - 16.0;
             let used = centered(&p, r.center() - vec2(0.0, 20.0), w, "Taruh kertas menghadap ke kaca".into(), semi(16.0), LIGHT.text);
             centered(&p, r.center() + vec2(0.0, used - 14.0), w, "Rapatkan ke sudut yang bertanda di scanner".into(), reg(12.5), LIGHT.muted);
