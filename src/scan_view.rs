@@ -66,11 +66,6 @@ fn pdf_name(p: PathBuf) -> (PathBuf, bool) {
     (s.into(), true)
 }
 
-/// Sementara: menunggu `Page::found` dari scan.rs.
-fn found(p: &Page) -> bool {
-    p.edge.is_some()
-}
-
 /// Koordinat tekstur untuk sudut kiri atas, kanan atas, kanan bawah, dan kiri bawah di layar.
 /// Pratinjau belum diputar dan belum dipotong, jadi yang diatur koordinatnya.
 fn uv(crop: [u32; 4], px: (u32, u32), turn: u8) -> [Pos2; 4] {
@@ -238,7 +233,7 @@ impl ScanView {
         }
         section(ui, "Halaman ini", |ui| {
             let Some(s) = self.pages.get(self.at) else { return };
-            let (edge, mut whole, auto) = (found(&s.page), s.page.whole, s.auto);
+            let (edge, mut whole, auto) = (s.page.found, s.page.whole, s.auto);
             if edge {
                 row(ui, "Tepi", |ui, _| {
                     if segments(ui, "Tepi", FIELD, &mut whole, &[(false, "Dipotong"), (true, "Utuh")]) {
@@ -452,7 +447,7 @@ mod tests {
 
     fn pindai(v: &mut ScanView, dpi: u32, replace: Option<usize>) {
         v.busy = Some(Busy { cancel: Default::default(), replace, stay: false, auto: true });
-        let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false };
+        let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false, found: false };
         v.finish(Ok(Some((page, RgbImage::new(1, 1))))).unwrap();
     }
 

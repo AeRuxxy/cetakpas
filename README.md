@@ -57,7 +57,7 @@ Kalau ada isi yang terpotong, pilih **Paskan** agar halaman diperkecil sampai ma
 1. Di menu, pilih **Pindai ke PDF**.
 2. Taruh kertas menghadap ke kaca, rapatkan ke sudut yang bertanda di scanner.
 3. Biarkan **Kertas di kaca** di **Otomatis**, atau pilih A4, B5, atau A5. Pilih warna dan ketajaman, lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
-4. Kalau potongannya kurang pas, pilih **Utuh** di bagian **Tepi**.
+4. Kalau potongannya kurang pas, pilih **Utuh** di bagian **Tepi**. Potongan hanya menyembunyikan bagian luar kertas; gambar lengkapnya masih ada di dalam PDF.
 5. Tekan **Simpan halaman ke PDF**, lalu pilih nama dan foldernya.
 
 ## Tes
