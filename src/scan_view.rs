@@ -1,6 +1,6 @@
 //! Layar pindai: setelan di kiri, halaman di tengah, tombol di bawah, dan penjaga halaman yang belum disimpan.
 use crate::{
-    app::{dimensions, modal, row, section},
+    app::{dimensions, modal, row, section, FIELD, INNER},
     scan::{self, Page, Setup},
     style::*,
 };
@@ -22,6 +22,8 @@ pub struct Sheet {
     page: Page,
     // shortcut: satu pratinjau (sekitar 3 MB) per halaman tetap di memori; simpan ke disk kalau dokumen ratusan halaman
     look: RgbImage,
+    /// Dipindai dengan ukuran Otomatis
+    auto: bool,
 }
 
 pub struct Busy {
@@ -30,10 +32,13 @@ pub struct Busy {
     pub replace: Option<usize>,
     /// Jendela sempat diminta ditutup selagi memindai
     pub stay: bool,
+    /// Dipindai dengan ukuran Otomatis
+    pub auto: bool,
 }
 
 pub struct ScanView {
-    paper: usize,
+    /// Urutan di PAPERS; None = Otomatis
+    paper: Option<usize>,
     gray: bool,
     dpi: u32,
     pages: Vec<Sheet>,
@@ -61,18 +66,39 @@ fn pdf_name(p: PathBuf) -> (PathBuf, bool) {
     (s.into(), true)
 }
 
+/// Sementara: menunggu `Page::found` dari scan.rs.
+fn found(p: &Page) -> bool {
+    p.edge.is_some()
+}
+
+/// Koordinat tekstur untuk sudut kiri atas, kanan atas, kanan bawah, dan kiri bawah di layar.
+/// Pratinjau belum diputar dan belum dipotong, jadi yang diatur koordinatnya.
+fn uv(crop: [u32; 4], px: (u32, u32), turn: u8) -> [Pos2; 4] {
+    let [x, y, w, h] = crop.map(|v| v as f32);
+    let (pw, ph) = (px.0 as f32, px.1 as f32);
+    let (a, b) = (pos2(x / pw, y / ph), pos2((x + w) / pw, (y + h) / ph));
+    let corners = [a, pos2(b.x, a.y), b, pos2(a.x, b.y)];
+    std::array::from_fn(|i| corners[(i + 4 - turn as usize % 4) % 4])
+}
+
+/// "B5 · " kalau ukurannya cocok dengan kertas yang dikenal, tegak atau mendatar.
+fn paper_prefix(w: f32, h: f32) -> String {
+    PAPERS.iter().find(|p| (w.min(h) - p.1).abs() <= 2.5 && (w.max(h) - p.2).abs() <= 2.5).map_or(String::new(), |p| format!("{} · ", p.0))
+}
+
 fn file_name(p: &Path) -> String {
     p.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
 impl ScanView {
     pub fn new() -> Self {
-        ScanView { paper: 0, gray: false, dpi: 300, pages: vec![], at: 0, next_id: 0, saved: None, removed: None, busy: None, ask: None, closing: false, tex: None }
+        ScanView { paper: None, gray: false, dpi: 300, pages: vec![], at: 0, next_id: 0, saved: None, removed: None, busy: None, ask: None, closing: false, tex: None }
     }
 
     pub fn setup(&self) -> Setup {
-        let (_, w, h) = PAPERS[self.paper];
-        Setup { w, h, gray: self.gray, dpi: self.dpi, auto: false }
+        // Otomatis: ukuran A4 hanya untuk menggambar lembar kosong
+        let (_, w, h) = PAPERS[self.paper.unwrap_or(0)];
+        Setup { w, h, gray: self.gray, dpi: self.dpi, auto: self.paper.is_none() }
     }
 
     pub fn unsaved(&self) -> bool {
@@ -89,9 +115,9 @@ impl ScanView {
         self.removed = None;
     }
 
-    fn sheet(&mut self, page: Page, look: RgbImage) -> Sheet {
+    fn sheet(&mut self, page: Page, look: RgbImage, auto: bool) -> Sheet {
         self.next_id += 1;
-        Sheet { id: self.next_id, page, look }
+        Sheet { id: self.next_id, page, look, auto }
     }
 
     /// Terima hasil pindai. Kalau gagal atau dibatalkan, halaman yang ada tidak disentuh.
@@ -101,7 +127,7 @@ impl ScanView {
             return Ok(());
         }
         if let Some((page, look)) = r? {
-            let s = self.sheet(page, look);
+            let s = self.sheet(page, look, b.auto);
             match b.replace.filter(|i| *i < self.pages.len()) {
                 Some(i) => {
                     self.pages[i] = s;
@@ -120,6 +146,13 @@ impl ScanView {
     fn rotate(&mut self) {
         if let Some(s) = self.pages.get_mut(self.at) {
             s.page.turn = (s.page.turn + 1) % 4;
+            self.changed();
+        }
+    }
+
+    fn set_whole(&mut self, whole: bool) {
+        if let Some(s) = self.pages.get_mut(self.at).filter(|s| s.page.whole != whole) {
+            s.page.whole = whole;
             self.changed();
         }
     }
@@ -175,38 +208,58 @@ impl ScanView {
     }
 
     pub fn rail(&mut self, ui: &mut Ui, ready: bool) {
-        section(ui, "Kertas di kaca", true);
-        let items: Vec<_> = PAPERS.iter().enumerate().map(|(i, p)| (i, p.0)).collect();
-        segments(ui, "Kertas di kaca", 308.0, &mut self.paper, &items);
-
-        section(ui, "Hasil pindai", false);
-        row(ui, "Warna", |ui, _| {
-            segments(ui, "Warna", 208.0, &mut self.gray, &[(false, "Berwarna"), (true, "Hitam-putih")]);
+        let pl = pal(ui);
+        section(ui, "Kertas di kaca", |ui| {
+            let mut items = vec![(None, "Otomatis")];
+            items.extend(PAPERS.iter().enumerate().map(|(i, p)| (Some(i), p.0)));
+            segments(ui, "Kertas di kaca", INNER, &mut self.paper, &items);
+            if self.paper.is_none() {
+                ui.label(RichText::new("Tepi kertas dicari sendiri, sisanya dipotong").font(reg(12.5)).color(pl.muted));
+            }
         });
-        row(ui, "Ketajaman", |ui, _| {
-            segments(ui, "Ketajaman", 208.0, &mut self.dpi, &[(150, "Hemat"), (300, "Normal"), (600, "Tajam")]);
-        });
-        let why = match self.dpi {
-            150 => "Berkas kecil, cukup untuk dibaca di layar",
-            600 => "Untuk foto atau tulisan sangat kecil, bisa 1 menit",
-            _ => "Pas untuk catatan dan dicetak lagi",
-        };
-        ui.label(RichText::new(why).font(reg(12.0)).color(pal(ui).muted));
 
-        if !self.pages.is_empty() {
-            section(ui, "Halaman ini", false);
+        section(ui, "Hasil pindai", |ui| {
+            row(ui, "Warna", |ui, _| {
+                segments(ui, "Warna", FIELD, &mut self.gray, &[(false, "Berwarna"), (true, "Hitam-putih")]);
+            });
+            row(ui, "Ketajaman", |ui, _| {
+                segments(ui, "Ketajaman", FIELD, &mut self.dpi, &[(150, "Hemat"), (300, "Normal"), (600, "Tajam")]);
+            });
+            let why = match self.dpi {
+                150 => "Berkas kecil, cukup untuk dibaca di layar",
+                600 => "Untuk foto atau tulisan sangat kecil, bisa 1 menit",
+                _ => "Pas untuk catatan dan dicetak lagi",
+            };
+            ui.label(RichText::new(why).font(reg(12.5)).color(pl.muted));
+        });
+
+        if self.pages.is_empty() {
+            return;
+        }
+        section(ui, "Halaman ini", |ui| {
+            let Some(s) = self.pages.get(self.at) else { return };
+            let (edge, mut whole, auto) = (found(&s.page), s.page.whole, s.auto);
+            if edge {
+                row(ui, "Tepi", |ui, _| {
+                    if segments(ui, "Tepi", FIELD, &mut whole, &[(false, "Dipotong"), (true, "Utuh")]) {
+                        self.set_whole(whole);
+                    }
+                });
+            } else if auto {
+                ui.label(RichText::new("Tepi kertas tidak terlihat, jadi tidak dipotong. Pilih ukuran kertasnya lalu pindai ulang kalau perlu.").font(reg(12.5)).color(pl.muted));
+            }
             ui.horizontal(|ui| {
-                if button(ui, "Putar", 0.0, 28.0, Kind::Plain, true).clicked() {
+                if button(ui, "Putar", 0.0, 36.0, Kind::Plain, true).clicked() {
                     self.rotate();
                 }
-                if button(ui, "Pindai ulang", 0.0, 28.0, Kind::Plain, ready).clicked() {
+                if button(ui, "Pindai ulang", 0.0, 36.0, Kind::Plain, ready).clicked() {
                     self.ask = Some(Some(self.at));
                 }
-                if button(ui, "Hapus", 0.0, 28.0, Kind::Plain, true).clicked() {
+                if button(ui, "Hapus", 0.0, 36.0, Kind::Plain, true).clicked() {
                     self.delete();
                 }
             });
-        }
+        });
     }
 
     pub fn stage(&mut self, ui: &mut Ui) {
@@ -224,10 +277,14 @@ impl ScanView {
                 (w, h, s.page.dpi)
             },
         );
-        let paper = PAPERS.iter().find(|p| (w.min(h) - p.1).abs() < 2.0 && (w.max(h) - p.2).abs() < 2.0).map_or(String::new(), |p| format!("{} · ", p.0));
+        // ukuran halaman yang belum dipindai belum diketahui kalau Otomatis
+        let unknown = shown.is_none() && self.paper.is_none();
+        // hasil potong jarang bulat; sepersepuluh mm tidak berguna di sini
+        let (lw, lh) = (w.round(), h.round());
         ui.horizontal(|ui| {
-            ui.set_height(28.0);
-            label(ui, format!("{paper}{} x {} mm · {dpi} dpi", mm(w), mm(h)), reg(12.0), pl.text2);
+            ui.set_height(24.0);
+            let size = if unknown { "Ukuran mengikuti kertas".into() } else { format!("{}{} x {} mm", paper_prefix(w, h), mm(lw), mm(lh)) };
+            label(ui, format!("{size} · {dpi} dpi"), reg(12.5), pl.text2);
         });
         let foot = if n > 0 { 44.0 } else { 0.0 };
         let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), (ui.available_height() - foot).max(80.0)), Sense::hover());
@@ -239,7 +296,9 @@ impl ScanView {
         let p = ui.painter().clone();
         p.add(pl.shadow().as_shape(r, 0));
         p.rect_filled(r, 0.0, Color32::WHITE);
-        dimensions(&p, r, w, h, pl);
+        if !unknown {
+            dimensions(&p, r, lw, lh, pl);
+        }
 
         let scanning = self.busy.as_ref().is_some_and(|b| b.replace.is_none_or(|i| i == self.at));
         if let (Some(s), false) = (self.pages.get(self.at), scanning) {
@@ -247,11 +306,10 @@ impl ScanView {
                 let size = [s.look.width() as usize, s.look.height() as usize];
                 self.tex = Some((s.id, ui.ctx().load_texture("pindaian", ColorImage::from_rgb(size, s.look.as_raw()), TextureOptions::LINEAR)));
             }
-            // pratinjau belum diputar, jadi yang diputar koordinat gambarnya
-            let corners = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
+            let uv = uv(s.page.crop(), s.page.px, s.page.turn);
             let mut mesh = Mesh::with_texture(self.tex.as_ref().unwrap().1.id());
-            for (i, q) in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].into_iter().enumerate() {
-                mesh.vertices.push(epaint::Vertex { pos: q, uv: corners[(i + 4 - s.page.turn as usize % 4) % 4], color: Color32::WHITE });
+            for (q, uv) in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].into_iter().zip(uv) {
+                mesh.vertices.push(epaint::Vertex { pos: q, uv, color: Color32::WHITE });
             }
             mesh.indices.extend([0, 1, 2, 0, 2, 3]);
             p.add(mesh);
@@ -269,13 +327,13 @@ impl ScanView {
             p.line(vec![o + vec2(0.0, 20.0), o, o + vec2(20.0, 0.0)], Stroke::new(2.0, LIGHT.border_strong));
             let w = r.width() - 16.0;
             let used = centered(&p, r.center() - vec2(0.0, 20.0), w, "Taruh kertas menghadap ke kaca".into(), semi(16.0), LIGHT.text);
-            centered(&p, r.center() + vec2(0.0, used - 14.0), w, "Rapatkan ke sudut yang bertanda di scanner".into(), reg(12.0), LIGHT.muted);
+            centered(&p, r.center() + vec2(0.0, used - 14.0), w, "Rapatkan ke sudut yang bertanda di scanner".into(), reg(12.5), LIGHT.muted);
         }
 
         if n > 0 {
             let idle = self.busy.is_none();
             let t = format!("Halaman {} dari {n}", self.at + 1);
-            let w = ui.painter().layout_no_wrap(t.clone(), reg(13.0), pl.text).size().x + 56.0 + 24.0;
+            let w = ui.painter().layout_no_wrap(t.clone(), reg(14.0), pl.text).size().x + 56.0 + 24.0;
             ui.horizontal(|ui| {
                 ui.set_height(36.0);
                 ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
@@ -297,21 +355,21 @@ impl ScanView {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(b) = &self.busy {
                 let stopping = b.cancel.load(Relaxed);
-                if button(ui, if stopping { "Membatalkan" } else { "Batalkan" }, 0.0, 36.0, Kind::Plain, !stopping).clicked() {
+                if button(ui, if stopping { "Membatalkan" } else { "Batalkan" }, 0.0, 44.0, Kind::Plain, !stopping).clicked() {
                     b.cancel.store(true, Relaxed);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.add(Spinner::new().size(16.0).color(pl.text2));
                     if b.stay {
-                        label(ui, "Masih memindai. Tunggu selesai atau batalkan dulu.", semi(13.0), pl.warn_ink);
+                        label(ui, "Masih memindai. Tunggu selesai atau batalkan dulu.", semi(14.0), pl.warn_ink);
                     } else {
-                        label(ui, if stopping { "Membatalkan" } else { "Memindai" }, reg(13.0), pl.text);
+                        label(ui, if stopping { "Membatalkan" } else { "Memindai" }, reg(14.0), pl.text);
                     }
                 });
                 return;
             }
             let next = format!("Pindai halaman {}", n + 1);
-            if button(ui, blocked.unwrap_or(&next), 240.0, 36.0, Kind::Primary, blocked.is_none()).clicked() {
+            if button(ui, blocked.unwrap_or(&next), 240.0, 44.0, Kind::Primary, blocked.is_none()).clicked() {
                 self.ask = Some(None);
             }
             if n > 0 && button(ui, &format!("Simpan {n} halaman ke PDF"), 0.0, 36.0, Kind::Plain, true).clicked() {
@@ -319,25 +377,25 @@ impl ScanView {
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(e) = error.clone() {
-                    if button(ui, "Tutup", 0.0, 28.0, Kind::Plain, true).clicked() {
+                    if button(ui, "Tutup", 0.0, 36.0, Kind::Plain, true).clicked() {
                         *error = None;
                     }
-                    ui.add(Label::new(RichText::new(e).font(reg(13.0)).color(pl.err_ink)).wrap());
+                    ui.add(Label::new(RichText::new(e).font(reg(14.0)).color(pl.err_ink)).wrap());
                 } else if let Some(i) = self.removed.as_ref().map(|r| r.0) {
                     // tombol dulu, supaya tulisan yang mengalah
-                    if button(ui, "Urungkan", 0.0, 28.0, Kind::Plain, true).clicked() {
+                    if button(ui, "Urungkan", 0.0, 36.0, Kind::Plain, true).clicked() {
                         self.undo();
                     }
-                    label(ui, format!("Halaman {} dihapus", i + 1), reg(13.0), pl.text);
+                    label(ui, format!("Halaman {} dihapus", i + 1), reg(14.0), pl.text);
                 } else if let Some(f) = self.saved.clone().filter(|_| n > 0) {
-                    if button(ui, "Mulai dokumen baru", 0.0, 28.0, Kind::Plain, true).clicked() {
+                    if button(ui, "Mulai dokumen baru", 0.0, 36.0, Kind::Plain, true).clicked() {
                         self.clear();
                     }
-                    label(ui, format!("Tersimpan sebagai {f}"), reg(13.0), pl.ok).on_hover_text(&f);
+                    label(ui, format!("Tersimpan sebagai {f}"), reg(14.0), pl.ok).on_hover_text(&f);
                 } else if n > 0 {
-                    label(ui, format!("{n} halaman, belum disimpan"), reg(13.0), pl.text2);
+                    label(ui, format!("{n} halaman, belum disimpan"), reg(14.0), pl.text2);
                 } else {
-                    label(ui, "Belum ada halaman", reg(13.0), pl.text2);
+                    label(ui, "Belum ada halaman", reg(14.0), pl.text2);
                 }
             });
         });
@@ -352,8 +410,8 @@ impl ScanView {
             ui.set_width(400.0);
             ui.label(RichText::new(format!("{} halaman pindaian belum disimpan", self.pages.len())).font(semi(16.0)));
             ui.add_space(4.0);
-            ui.allocate_ui_with_layout(vec2(400.0, 36.0), Layout::right_to_left(Align::Center), |ui| {
-                if button(ui, "Simpan ke PDF", 0.0, 36.0, Kind::Primary, true).clicked() {
+            ui.allocate_ui_with_layout(vec2(400.0, 44.0), Layout::right_to_left(Align::Center), |ui| {
+                if button(ui, "Simpan ke PDF", 0.0, 44.0, Kind::Primary, true).clicked() {
                     // gagal menyimpan: dialog ditutup supaya pesannya terlihat; batal memilih berkas: tetap di sini
                     if self.save(error) {
                         ui.ctx().send_viewport_cmd(ViewportCommand::Close);
@@ -393,7 +451,7 @@ mod tests {
     use super::*;
 
     fn pindai(v: &mut ScanView, dpi: u32, replace: Option<usize>) {
-        v.busy = Some(Busy { cancel: Default::default(), replace, stay: false });
+        v.busy = Some(Busy { cancel: Default::default(), replace, stay: false, auto: true });
         let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false };
         v.finish(Ok(Some((page, RgbImage::new(1, 1))))).unwrap();
     }
@@ -410,9 +468,9 @@ mod tests {
         pindai(&mut v, 2, None);
         assert!(v.unsaved() && v.at == 1);
         v.saved = Some("a.pdf".into());
-        v.busy = Some(Busy { cancel: Default::default(), replace: Some(0), stay: false });
+        v.busy = Some(Busy { cancel: Default::default(), replace: Some(0), stay: false, auto: false });
         assert!(v.finish(Err("gagal".into())).is_err());
-        v.busy = Some(Busy { cancel: Arc::new(AtomicBool::new(true)), replace: None, stay: false });
+        v.busy = Some(Busy { cancel: Arc::new(AtomicBool::new(true)), replace: None, stay: false, auto: false });
         assert!(v.finish(Err("gagal".into())).is_ok());
         assert_eq!((urutan(&v), v.unsaved()), (vec![1, 2], false));
         pindai(&mut v, 3, Some(0));
@@ -449,6 +507,36 @@ mod tests {
         assert!(v.unsaved() && v.pages[0].page.turn == 1);
         (0..3).for_each(|_| v.rotate());
         assert_eq!(v.pages[0].page.turn, 0);
+    }
+
+    #[test]
+    fn potongan_ikut_berputar() {
+        // potongan 100x200 mulai di (50, 100) dari gambar 200x400
+        let (a, b, c, d) = (pos2(0.25, 0.25), pos2(0.75, 0.25), pos2(0.75, 0.75), pos2(0.25, 0.75));
+        for (turn, want) in [(0, [a, b, c, d]), (1, [d, a, b, c]), (2, [c, d, a, b]), (3, [b, c, d, a])] {
+            assert_eq!(uv([50, 100, 100, 200], (200, 400), turn), want, "putaran {turn}");
+        }
+    }
+
+    #[test]
+    fn utuh_menandai_belum_disimpan() {
+        let mut v = ScanView::new();
+        pindai(&mut v, 1, None);
+        pindai(&mut v, 2, None);
+        v.delete();
+        v.saved = Some("a.pdf".into());
+        v.set_whole(false);
+        assert!(!v.unsaved() && v.removed.is_some());
+        v.set_whole(true);
+        assert!(v.unsaved() && v.removed.is_none() && v.pages[0].page.whole);
+    }
+
+    #[test]
+    fn bawaannya_otomatis() {
+        assert!(ScanView::new().setup().auto);
+        assert_eq!(paper_prefix(180.0, 259.0), "B5 · ");
+        assert_eq!(paper_prefix(297.0, 210.0), "A4 · ");
+        assert_eq!(paper_prefix(170.0, 250.0), "");
     }
 
     #[test]

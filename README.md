@@ -13,6 +13,7 @@ Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang diduk
 - **Bolak-balik manual** yang dipandu lembar demi lembar.
 - **Setelan cepat** untuk A4 70 gsm, B5 75 gsm, dan A4 glossy.
 - **Pindai ke PDF** dari kaca scanner: beberapa halaman menjadi satu berkas, bisa diputar, dipindai ulang, atau dihapus sebelum disimpan.
+- **Potong otomatis:** tepi kertas di kaca dicari sendiri dan sisanya dipotong. Tiap halaman bisa dikembalikan utuh.
 - Kualitas cetak, mode hitam-putih, jumlah salinan, sisa tinta, serta tema terang dan gelap.
 
 ## Yang dibutuhkan
@@ -55,8 +56,9 @@ Kalau ada isi yang terpotong, pilih **Paskan** agar halaman diperkecil sampai ma
 
 1. Di menu, pilih **Pindai ke PDF**.
 2. Taruh kertas menghadap ke kaca, rapatkan ke sudut yang bertanda di scanner.
-3. Pilih ukuran kertas, warna, dan ketajaman, lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
-4. Tekan **Simpan halaman ke PDF**, lalu pilih nama dan foldernya.
+3. Biarkan **Kertas di kaca** di **Otomatis**, atau pilih A4, B5, atau A5. Pilih warna dan ketajaman, lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
+4. Kalau potongannya kurang pas, pilih **Utuh** di bagian **Tepi**.
+5. Tekan **Simpan halaman ke PDF**, lalu pilih nama dan foldernya.
 
 ## Tes
 
