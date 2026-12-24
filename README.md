@@ -2,7 +2,7 @@
 
 Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang didukung printer Anda, termasuk B5 JIS dan ukuran khusus, serta memindai kertas menjadi PDF. Dibuat karena aplikasi bawaan printer sering hanya menawarkan A4 dan Letter.
 
-![Jendela CetakPas dengan pratinjau halaman di kertas B5](aset/tampilan.png)
+![Menu CetakPas dengan keadaan printer, sisa tinta, dan pilihan cetak atau pindai](aset/tampilan.png)
 
 ## Fitur
 
