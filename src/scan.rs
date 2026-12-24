@@ -201,7 +201,7 @@ fn request(host: &str, method: &str, path: &str, body: &str, limit: Duration) ->
     // "host:port" hanya dipakai server tiruan di uji
     let (host, port) = host.split_once(':').and_then(|(h, p)| Some((h, p.parse().ok()?))).unwrap_or((host, 80));
     let kind = (!body.is_empty()).then_some("text/xml");
-    http(&Request { host, port, method, path, kind, body: body.as_bytes(), max: 256 << 20 }, Some(limit))
+    http(&Request { host, port, method, path, kind, body: body.as_bytes(), tail: &[], max: 256 << 20 }, Some(limit))
 }
 
 /// Semua angka yang menjadi isi elemen bernama `tag`, apa pun awalan namespace-nya.
@@ -265,14 +265,8 @@ fn finish(mut p: Page, s: &Setup, reach: (bool, bool)) -> Res<Page> {
     p.found = found.is_some();
     p.edge = found.or(((w, h) != img.dimensions()).then_some([0, 0, w, h]));
     if s.auto && s.gray {
-        let mut gray = imageops::grayscale(&img);
-        if let Some([x, y, w, h]) = found {
-            let level = median(&mut imageops::crop_imm(&gray, x, y, w, h).to_image().into_raw()) as u32;
-            // di bawah 180 itu kertas berwarna atau foto, jangan diputihkan
-            if level >= 180 {
-                gray.pixels_mut().for_each(|v| v[0] = (v[0] as u32 * 255 / level).min(255) as u8);
-            }
-        }
+        // kertasnya tidak diputihkan di sini: itu tugas clean.rs, yang menyimpan aslinya
+        let gray = imageops::grayscale(&img);
         let mut jpeg = vec![];
         JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&gray).map_err(|e| tf!("The scan couldn't be converted to gray. Scan this page again. ({e})", "Hasil pindai tidak bisa dijadikan abu-abu. Pindai ulang halaman ini. ({e})"))?;
         (p.jpeg, p.gray) = (Arc::new(jpeg), true);
@@ -280,7 +274,7 @@ fn finish(mut p: Page, s: &Setup, reach: (bool, bool)) -> Res<Page> {
     Ok(p)
 }
 
-fn median(v: &mut [u8]) -> u8 {
+pub fn median(v: &mut [u8]) -> u8 {
     let mid = v.len() / 2;
     *v.select_nth_unstable(mid).1
 }
@@ -746,14 +740,16 @@ mod tests {
     }
 
     #[test]
-    fn abu_abu_memutihkan_kertas() {
+    fn abu_abu_menyimpan_aslinya() {
         let img = glass(243, Some([0.0, 0.0, 182.0, 257.0, 0.0]));
         let mut jpeg = vec![];
         JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
         let page = Page { jpeg: Arc::new(jpeg), px: img.dimensions(), dpi: 150, gray: false, turn: 0, edge: None, whole: false, found: false };
         let p = finish(page.clone(), &Setup { auto: true, ..SETUP }, (true, true)).unwrap();
         assert_eq!((sof(&p.jpeg), p.gray, p.px, p.found), (Some((1275, 1754, 1)), true, (1275, 1754), true));
-        assert!(decode(&p.jpeg).unwrap().get_pixel(30, 30)[0] >= 253);
+        let level = |p: &Page| decode(&p.jpeg).unwrap().get_pixel(30, 30)[0];
+        assert!((240..=246).contains(&level(&p)), "aslinya tidak boleh diputihkan");
+        assert!(level(&crate::clean::clean(&p).unwrap().unwrap()) >= 253);
         // pindai biasa: hanya pita yang dibuang, byte JPEG dibiarkan
         let p = finish(page.clone(), &Setup { gray: false, ..SETUP }, (true, true)).unwrap();
         assert_eq!((p.edge, p.found), (Some([0, 0, 1275, 1743]), false));

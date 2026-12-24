@@ -1,6 +1,6 @@
 //! Bersihkan hasil pindai: luruskan kemiringan kecil dan putihkan latar kertas.
 use crate::lang::tf;
-use crate::scan::Page;
+use crate::scan::{median, Page};
 use image::{codecs::jpeg::JpegEncoder, DynamicImage, ExtendedColorType, ImageFormat};
 use std::sync::Arc;
 
@@ -86,11 +86,6 @@ fn load(p: &Page) -> Result<Raw, String> {
 struct Level {
     median: [u8; 3],
     uniform: bool,
-}
-
-fn median(v: &mut [u8]) -> u8 {
-    let mid = v.len() / 2;
-    *v.select_nth_unstable(mid).1
 }
 
 /// Warna latar dari cincin 3 sampai 8 mm di dalam tepi, blok 2 mm. None = halaman terlalu kecil.

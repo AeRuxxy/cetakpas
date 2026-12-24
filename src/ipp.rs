@@ -24,6 +24,8 @@ pub struct Media {
     pub h: f32,
 }
 
+const CUSTOM: &str = "custom_fitprint_";
+
 impl Media {
     /// Ukuran dari namanya sendiri, supaya kertas tersimpan benar sebelum printer terhubung.
     pub fn known(key: &str) -> Option<Self> {
@@ -31,7 +33,15 @@ impl Media {
         Some(Media { key: key.into(), w, h })
     }
     pub fn custom(w: f32, h: f32) -> Self {
-        Media { key: format!("custom_fitprint_{w}x{h}mm"), w, h }
+        Media { key: format!("{CUSTOM}{w}x{h}mm"), w, h }
+    }
+    pub fn is_custom(&self) -> bool {
+        self.key.starts_with(CUSTOM)
+    }
+    /// Kertas dari config.txt: ukuran baku, atau ukuran khusus buatan aplikasi ini.
+    pub fn saved(key: &str) -> Option<Self> {
+        let (w, h) = size_mm(key).filter(|(w, h)| [w, h].iter().all(|v| (10.0..=2000.0).contains(*v)))?;
+        if key.starts_with(CUSTOM) { Some(Self::custom(w, h)) } else { Self::known(key) }
     }
     pub fn label(&self) -> String {
         let n = match self.key.rsplit_once('_').map_or("", |x| x.0) {
@@ -60,6 +70,13 @@ impl Media {
             other => return other.to_string(),
         };
         n.to_string()
+    }
+}
+
+impl Caps {
+    /// Ukuran khusus ini diterima printer?
+    pub fn takes(&self, w: f32, h: f32) -> bool {
+        self.custom.is_some_and(|(a, b, c, d)| (a..=c).contains(&w) && (b..=d).contains(&h))
     }
 }
 
@@ -189,6 +206,8 @@ pub(crate) struct Request<'a> {
     /// Content-Type; None = permintaan tanpa isi
     pub kind: Option<&'a str>,
     pub body: &'a [u8],
+    /// Dikirim setelah `body`; dipisah supaya data cetak yang besar tidak perlu disalin
+    pub tail: &'a [u8],
     /// Batas besar jawaban
     pub max: u64,
 }
@@ -196,17 +215,18 @@ pub(crate) struct Request<'a> {
 /// HTTP ditulis sendiri karena printer HP DeskJet 2900 tidak menjawab kalau nama header huruf kecil,
 /// sedangkan pustaka HTTP Rust selalu mengirim huruf kecil.
 pub(crate) fn http(q: &Request, limit: Option<Duration>) -> io::Result<Reply> {
-    let Request { host, port, method, path, kind, body, max } = *q;
+    let Request { host, port, method, path, kind, body, tail, max } = *q;
     let addr = (host, port).to_socket_addrs()?.next().ok_or(io::ErrorKind::AddrNotAvailable)?;
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_secs(5))?;
     s.set_read_timeout(limit)?;
     s.set_write_timeout(limit)?;
     write!(s, "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\n")?;
     if let Some(kind) = kind {
-        write!(s, "Content-Type: {kind}\r\nContent-Length: {}\r\n", body.len())?;
+        write!(s, "Content-Type: {kind}\r\nContent-Length: {}\r\n", body.len() + tail.len())?;
     }
     s.write_all(b"\r\n")?;
     s.write_all(body)?;
+    s.write_all(tail)?;
     response(BufReader::new(s), max)
 }
 
@@ -291,7 +311,11 @@ impl Printer {
     }
 
     fn send(&self, body: &[u8], limit: Option<Duration>) -> Res<Vec<(String, Val)>> {
-        let q = Request { host: &self.host, port: 631, method: "POST", path: "/ipp/print", kind: Some("application/ipp"), body, max: 8 << 20 };
+        self.send_with(body, &[], limit)
+    }
+
+    fn send_with(&self, body: &[u8], tail: &[u8], limit: Option<Duration>) -> Res<Vec<(String, Val)>> {
+        let q = Request { host: &self.host, port: 631, method: "POST", path: "/ipp/print", kind: Some("application/ipp"), body, tail, max: 8 << 20 };
         let raw = http(&q, limit).and_then(ok).map_err(|e| tf!("The printer at {} isn't responding. Check that it is on and on the same Wi-Fi. ({e})", "Printer di {} tidak menjawab. Pastikan menyala dan satu Wi-Fi. ({e})"; self.host))?;
         let (st, a) = parse(&raw)?;
         match st {
@@ -372,8 +396,7 @@ impl Printer {
         attr(&mut b, 0x49, "document-format", b"image/pwg-raster");
         attr(&mut b, 0x22, "last-document", &[1]);
         b.push(3);
-        b.extend(data);
-        self.send(&b, None).map(|_| ())
+        self.send_with(&b, data, None).map(|_| ())
     }
 
     pub fn cancel(&self, id: i32) -> Res<()> {
@@ -436,6 +459,26 @@ fn explain(r: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Semua nilai berbeda, supaya tepi atau tinta yang tertukar ketahuan.
+    #[test]
+    fn kemampuan_printer() {
+        let (int, text) = (|v| Val::Int(v), |s: &str| Val::Text(s.into()));
+        let a: Vec<(String, Val)> = [
+            ("printer-make-and-model", text("HP DeskJet")), ("printer-dns-sd-name", text("HP [A1]")),
+            ("media-supported", text("iso_a4_210x297mm")), ("media-supported", text("custom_min_76x127mm")), ("media-supported", text("custom_max_216x356mm")), ("media-supported", text("aneh")),
+            ("media-type-supported", text("stationery")), ("media-type-supported", text("photographic-glossy")),
+            ("media-top-margin-supported", int(100)), ("media-right-margin-supported", int(200)), ("media-bottom-margin-supported", int(300)), ("media-bottom-margin-supported", int(1270)), ("media-left-margin-supported", int(400)),
+            ("pwg-raster-document-type-supported", text("srgb_8")), ("pwg-raster-document-resolution-supported", Val::Res(300)), ("pwg-raster-document-resolution-supported", Val::Res(600)),
+            ("marker-names", text("color")), ("marker-names", text("black")), ("marker-levels", int(80)), ("marker-levels", int(90)),
+        ].into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        let c = caps_from(&a);
+        assert_eq!((c.name.as_str(), c.id.as_str(), c.gray), ("HP DeskJet", "HP [A1]", false));
+        assert_eq!(c.margins, [1.0, 2.0, 12.7, 4.0]);
+        assert_eq!((c.media.len(), c.media[0].w, c.custom), (1, 210.0, Some((76.0, 127.0, 216.0, 356.0))));
+        assert_eq!((c.types.len(), c.dpis.clone(), c.inks.clone()), (2, vec![300, 600], vec![("color".into(), 80), ("black".into(), 90)]));
+        assert!(c.takes(100.0, 200.0) && !c.takes(200.0, 100.0) && !Caps::default().takes(100.0, 200.0));
+    }
+
     #[test]
     fn ukuran_dari_nama_media() {
         assert_eq!(size_mm("jis_b5_182x257mm"), Some((182.0, 257.0)));
@@ -443,7 +486,10 @@ mod tests {
         assert_eq!(size_mm("aneh"), None);
         assert_eq!(Media::known("jis_b5_182x257mm").map(|m| (m.w, m.h)), Some((182.0, 257.0)));
         assert!(Media::known("").is_none() && Media::known(&Media::custom(100.5, 200.0).key).is_none());
-        assert_eq!(size_mm(&Media::custom(100.5, 200.0).key), Some((100.5, 200.0)));
+        let m = Media::custom(100.5, 200.0);
+        assert_eq!((Media::saved(&m.key), m.is_custom()), (Some(m.clone()), true));
+        assert_eq!(Media::saved("iso_a4_210x297mm"), Media::known("iso_a4_210x297mm"));
+        assert!(Media::saved("custom_fitprint_NaNx5mm").is_none() && Media::saved("custom_fitprint_0x5mm").is_none());
     }
 
     #[test]

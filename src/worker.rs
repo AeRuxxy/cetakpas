@@ -11,19 +11,23 @@ use crate::{
 };
 use image::RgbImage;
 use std::{
-    path::PathBuf,
+    io::Write,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
         mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError},
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const PREVIEW_DPI: u32 = 110;
-/// Halaman per kiriman, supaya PDF panjang tidak memenuhi memori.
+/// Batas per kiriman, supaya PDF panjang atau penuh foto tidak memenuhi memori: jumlah sisi dan ukuran datanya.
 const BATCH: usize = 8;
+const BYTES: usize = 64 << 20;
+/// Lama menunggu printer membenarkan pembatalan
+const CANCEL: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 60 });
 
 pub enum Msg {
     Found(Vec<(String, String)>),
@@ -163,6 +167,23 @@ pub fn scan(host: String, setup: Setup, out: Out) -> Arc<AtomicBool> {
     cancel
 }
 
+/// Tulis lengkap di sebelahnya dulu, baru ganti: berkas lama tetap utuh kalau disk penuh atau tercabut.
+fn replace(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    let write = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
 /// Tulis PDF; `text` = kenali teksnya dulu supaya bisa dicari.
 pub fn save(path: PathBuf, name: String, pages: Vec<Page>, text: bool, out: Out) {
     thread::spawn(move || {
@@ -176,7 +197,7 @@ pub fn save(path: PathBuf, name: String, pages: Vec<Page>, text: bool, out: Out)
                 vec![]
             }));
         }
-        let r = std::fs::write(&path, scan::pdf(&pages, &words)).map_err(|e| tf!("Couldn't save {name}. Try another folder, or close the file if it's open. ({e})", "Gagal menyimpan {name}. Coba folder lain, atau tutup berkas itu kalau sedang dibuka. ({e})"));
+        let r = replace(&path, &scan::pdf(&pages, &words)).map_err(|e| tf!("Couldn't save {name}. Try another folder, or close the file if it's open. ({e})", "Gagal menyimpan {name}. Coba folder lain, atau tutup berkas itu kalau sedang dibuka. ({e})"));
         out.send(Msg::Saved(r.map(|()| (name, text.then_some(found)))));
     });
 }
@@ -238,17 +259,13 @@ pub fn viewer(out: Out) -> Sender<View> {
             match v {
                 View::Check(c) => check = Some(c),
                 View::Open(files, keep) => {
-                    let (mut old, mut none) = (doc.take().unwrap_or_default(), Stack::default());
-                    let r = Stack::open(&files, if keep { &mut old } else { &mut none });
-                    let r = r.map(|s| {
+                    // yang lama tetap dipakai kalau ada berkas yang gagal dibuka
+                    let r = Stack::open(&files, !keep).map(|s| {
                         check = None;
                         let f = s.files();
                         doc = Some(s);
                         f
                     });
-                    if r.is_err() {
-                        doc = Some(old);
-                    }
                     out.send(Msg::Opened(files, r));
                 }
                 View::Show { id, side, back, look, gray } => {
@@ -310,14 +327,15 @@ fn run(o: &Order, out: &Out, cancel: &AtomicBool, answer: &Receiver<bool>) -> Re
     if !paper(&o.printer, out, cancel, answer) {
         return Ok(false);
     }
-    let doc = Stack::open(&o.sources, &mut Stack::default())?;
+    // yang dicetak harus sama dengan yang dilihat di pratinjau
+    let doc = Stack::open(&o.sources, false)?;
     let fronts: Vec<&Side> = o.sheets.iter().map(|s| &s.front).collect();
     let mut done = 0;
-    for part in fronts.chunks(BATCH) {
-        if !job(o, &doc, part, false, (done, fronts.len()), out, cancel)? {
-            return Ok(false);
+    while done < fronts.len() {
+        match job(o, &doc, &fronts[done..], false, (done, fronts.len()), out, cancel)? {
+            Some(n) => done += n,
+            None => return Ok(false),
         }
-        done += part.len();
     }
     // Satu lembar per giliran: urutan tumpukan keluar berbeda tiap printer, jadi tidak ditebak.
     let backs: Vec<(&Side, &Side)> = o.sheets.iter().filter_map(|s| s.back.as_ref().map(|b| (&s.front, b))).collect();
@@ -327,7 +345,7 @@ fn run(o: &Order, out: &Out, cancel: &AtomicBool, answer: &Receiver<bool>) -> Re
         if wait(cancel, answer).is_none() || !paper(&o.printer, out, cancel, answer) {
             return Ok(false);
         }
-        if !job(o, &doc, &[*b], true, (i, backs.len()), out, cancel)? {
+        if job(o, &doc, &[*b], true, (i, backs.len()), out, cancel)?.is_none() {
             return Ok(false);
         }
     }
@@ -366,20 +384,34 @@ fn paper(p: &Printer, out: &Out, cancel: &AtomicBool, answer: &Receiver<bool>) -
     !cancel.load(Relaxed)
 }
 
-fn job(o: &Order, doc: &Stack, sides: &[&Side], back: bool, (done, all): (usize, usize), out: &Out, cancel: &AtomicBool) -> Result<bool, String> {
+/// Kirim sisi-sisi pertama yang muat dalam satu kiriman; hasilnya berapa sisi, None = dibatalkan.
+fn job(o: &Order, doc: &Stack, sides: &[&Side], back: bool, (done, all): (usize, usize), out: &Out, cancel: &AtomicBool) -> Result<Option<usize>, String> {
     let mut data = raster::SYNC.to_vec();
-    for (i, s) in sides.iter().enumerate() {
+    let mut starts = vec![];
+    for (i, s) in sides.iter().enumerate().take(BATCH) {
         if cancel.load(Relaxed) {
-            return Ok(false);
+            return Ok(None);
         }
-        out.send(Msg::Progress(tf!("Preparing {} ({} of {all})", "Menyiapkan {} ({} dari {all})"; named(s), done + i + 1)));
-        let img = doc.compose(s, back, &o.look, o.dpi)?;
-        raster::page(&mut data, &img, &o.look.media, o.dpi, o.gray, o.quality, sides.len() as u32);
+        let at = data.len();
+        // salinan berikutnya dari sisi yang sama tidak digambar ulang
+        if let Some(k) = sides[..i].iter().position(|x| x == s) {
+            let end = starts.get(k + 1).copied().unwrap_or(at);
+            data.extend_from_within(starts[k]..end);
+        } else {
+            out.send(Msg::Progress(tf!("Preparing {} ({} of {all})", "Menyiapkan {} ({} dari {all})"; named(s), done + i + 1)));
+            raster::page(&mut data, &doc.compose(s, back, &o.look, o.dpi)?, &o.look.media, o.dpi, o.gray, o.quality);
+        }
+        starts.push(at);
+        if data.len() > BYTES {
+            break;
+        }
     }
+    raster::set_total(&mut data, &starts);
+    let sides = &sides[..starts.len()];
     let name = o.sources.first().map(Source::name).unwrap_or_default();
     let t = Ticket { name: &name, media: &o.look.media, kind: o.kind.as_deref(), quality: o.quality, gray: o.gray };
     if cancel.load(Relaxed) {
-        return Ok(false);
+        return Ok(None);
     }
     let id = o.printer.create(&t)?;
     let (tx, sent) = channel();
@@ -389,25 +421,30 @@ fn job(o: &Order, doc: &Stack, sides: &[&Side], back: bool, (done, all): (usize,
     });
     let all: Side = sides.iter().flat_map(|s| s.iter().copied()).collect();
     out.send(Msg::Progress(tf!("Printing {}", "Mencetak {}"; named(&all))));
-    let (mut fails, mut asked) = (0, false);
+    let mut fails = 0;
+    // kapan printer menerima pembatalan
+    let mut asked: Option<Instant> = None;
     loop {
-        if cancel.load(Relaxed) && !asked {
+        if cancel.load(Relaxed) && asked.is_none() {
             out.send(Msg::Progress(tr("Cancelling", "Membatalkan").into()));
             // printer yang sibuk bisa menolak, jadi diulang sampai diterima atau cetakan selesai
-            asked = o.printer.cancel(id).is_ok();
+            asked = o.printer.cancel(id).is_ok().then(Instant::now);
         }
         if let Ok(Err(e)) = sent.try_recv() {
-            if asked {
-                return Ok(false);
+            if asked.is_some() {
+                return Ok(None);
             }
             let _ = o.printer.cancel(id);
             return Err(e);
         }
         match o.printer.job_state(id) {
-            Ok(9) => return Ok(!asked),
-            Ok(7) if asked => return Ok(false),
+            Ok(9) => return Ok(asked.is_none().then_some(sides.len())),
+            Ok(7) if asked.is_some() => return Ok(None),
             Ok(7) => return Err(tr("The print was cancelled at the printer.", "Cetakan dibatalkan dari printer.").into()),
             Ok(8) => return Err(tr("The printer stopped the print. Check the paper and any message on the printer, then try again.", "Printer menghentikan cetakan. Cek kertas dan pesan di printer, lalu coba lagi.").into()),
+            Ok(_) if asked.is_some_and(|t| t.elapsed() > CANCEL) => {
+                return Err(tr("The printer hasn't stopped the print yet. Check the printer before printing again.", "Printer belum menghentikan cetakannya. Cek printernya sebelum mencetak lagi.").into())
+            }
             Ok(_) => fails = 0,
             Err(e) => {
                 fails += 1;
@@ -517,7 +554,7 @@ mod tests {
     /// Printer tiruan: tray kosong pada dua pertanyaan pertama.
     #[test]
     fn kertas_dicek_sebelum_mencetak() {
-        use std::io::{Read, Write};
+        use std::io::Read;
         let l = std::net::TcpListener::bind("127.0.0.46:631").unwrap();
         thread::spawn(move || {
             for (i, s) in l.incoming().enumerate() {
@@ -564,7 +601,7 @@ mod tests {
             }
         };
         assert_eq!(wait(&rx), Ok(("a.pdf".into(), ocr::available().then_some(true))));
-        assert_eq!(Stack::open(&[Source::File(path.clone())], &mut Stack::default()).unwrap().files()[0].0.len(), 2);
+        assert_eq!(Stack::open(&[Source::File(path.clone())], true).unwrap().files()[0].0.len(), 2);
         let _ = std::fs::remove_file(&path);
         // folder yang tidak ada: pesannya sampai, bukan diam
         save(path.join("x.pdf"), "x.pdf".into(), vec![page], false, out);
@@ -589,13 +626,13 @@ mod tests {
         }
     }
 
-    /// Printer tiruan: sibuk saat pertama kali diminta membatalkan.
-    #[test]
-    fn batal_diulang_saat_printer_sibuk() {
-        use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.47:631").unwrap();
+    /// Printer tiruan: cetakannya dibatalkan begitu dibuat. `busy` = berapa kali pembatalan ditolak,
+    /// `after` = keadaan cetakan setelah pembatalan diterima. Hasilnya jawaban job() dan berapa kali dibatalkan.
+    fn cancelled(host: &str, busy: usize, after: i32) -> (Result<Option<usize>, String>, usize) {
+        use std::{io::Read, sync::atomic::AtomicUsize};
+        let l = std::net::TcpListener::bind((host, 631)).unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
-        let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let tries = Arc::new(AtomicUsize::new(0));
         let (c, t) = (cancel.clone(), tries.clone());
         thread::spawn(move || {
             for s in l.incoming() {
@@ -618,8 +655,8 @@ mod tests {
                             attrs = int(0x21, "job-id", 1);
                             c.store(true, Relaxed);
                         }
-                        8 if t.fetch_add(1, Relaxed) == 0 => status = 0x0507,
-                        9 => attrs = int(0x23, "job-state", if t.load(Relaxed) > 1 { 7 } else { 5 }),
+                        8 if t.fetch_add(1, Relaxed) < busy => status = 0x0507,
+                        9 => attrs = int(0x23, "job-state", if t.load(Relaxed) > busy { after } else { 5 }),
                         _ => {}
                     }
                     let r = [&[2, 0][..], &status.to_be_bytes(), &[0, 0, 0, 1], &attrs, &[3]].concat();
@@ -629,7 +666,7 @@ mod tests {
             }
         });
         let o = Order {
-            printer: Printer { host: "127.0.0.47".into() },
+            printer: Printer { host: host.into() },
             sources: vec![],
             sheets: vec![],
             look: Look { media: Media::known("jis_b5_182x257mm").unwrap(), margins: [3.0; 4], scale: Scale::Fit, layout: Layout::One },
@@ -639,11 +676,40 @@ mod tests {
             gray: true,
         };
         let (tx, _rx) = channel();
-        let p = std::env::temp_dir().join(format!("fitprint_batal_{}.png", std::process::id()));
+        let p = std::env::temp_dir().join(format!("fitprint_batal_{host}_{}.png", std::process::id()));
         RgbImage::from_pixel(50, 70, image::Rgb([255; 3])).save(&p).unwrap();
-        let doc = Stack::open(&[Source::File(p.clone())], &mut Stack::default()).unwrap();
+        let doc = Stack::open(&[Source::File(p.clone())], true).unwrap();
         let _ = std::fs::remove_file(p);
-        assert_eq!(job(&o, &doc, &[&vec![Some(0)]], false, (0, 1), &Out(tx, Default::default()), &cancel), Ok(false));
-        assert_eq!(tries.load(Relaxed), 2);
+        let side = vec![Some(0)];
+        (job(&o, &doc, &[&side, &side], false, (0, 2), &Out(tx, Default::default()), &cancel), tries.load(Relaxed))
+    }
+
+    #[test]
+    fn batal_diulang_saat_printer_sibuk() {
+        assert_eq!(cancelled("127.0.0.47", 1, 7), (Ok(None), 2));
+    }
+
+    /// Printer menerima pembatalan tetapi terus melapor sedang memproses.
+    #[test]
+    fn batal_tidak_ditunggu_selamanya() {
+        let (r, tries) = cancelled("127.0.0.44", 0, 5);
+        assert!(r.unwrap_err().contains("hasn't stopped") && tries == 1);
+    }
+
+    #[test]
+    fn berkas_lama_utuh_kalau_gagal_menimpa() {
+        let dir = std::env::temp_dir().join(format!("fitprint_timpa_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.pdf");
+        std::fs::write(&p, "lama").unwrap();
+        let files = || std::fs::read_dir(&dir).unwrap().count();
+        // sedang dibuka aplikasi lain yang tidak mengizinkan berkasnya diganti
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 1).open(&p).unwrap();
+        assert!(replace(&p, b"baru").is_err());
+        assert_eq!((std::fs::read(&p).unwrap(), files()), (b"lama".to_vec(), 1));
+        drop(held);
+        replace(&p, b"baru").unwrap();
+        assert_eq!((std::fs::read(&p).unwrap(), files()), (b"baru".to_vec(), 1));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

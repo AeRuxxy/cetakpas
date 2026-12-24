@@ -13,7 +13,15 @@ pub fn luma(p: &[u8]) -> u8 {
     ((p[0] as u32 * 299 + p[1] as u32 * 587 + p[2] as u32 * 114) / 1000) as u8
 }
 
-pub fn page(out: &mut Vec<u8>, img: &RgbImage, media: &Media, dpi: u32, gray: bool, quality: i32, total: u32) {
+/// Letak jumlah halaman di kepala tiap halaman; baru diketahui setelah semuanya disiapkan.
+const TOTAL: usize = 452;
+
+/// `starts` = awal tiap halaman di `out`.
+pub fn set_total(out: &mut [u8], starts: &[usize]) {
+    starts.iter().for_each(|s| out[s + TOTAL..s + TOTAL + 4].copy_from_slice(&(starts.len() as u32).to_be_bytes()));
+}
+
+pub fn page(out: &mut Vec<u8>, img: &RgbImage, media: &Media, dpi: u32, gray: bool, quality: i32) {
     let (w, h) = img.dimensions();
     let bpp = if gray { 1 } else { 3 };
     let mut hd = [0u8; 1796];
@@ -26,7 +34,7 @@ pub fn page(out: &mut Vec<u8>, img: &RgbImage, media: &Media, dpi: u32, gray: bo
     set(384, &[8, 8 * bpp, w * bpp]);
     set(400, &[if gray { 18 } else { 19 }]);
     set(420, &[bpp]);
-    set(452, &[total, 1, 1]);
+    set(TOTAL, &[0, 1, 1]);
     set(464, &[0, 0, w, h]);
     set(484, &[quality as u32]);
     let key = &media.key.as_bytes()[..media.key.len().min(63)];
@@ -115,11 +123,15 @@ mod tests {
             if y < 600 { image::Rgb([255; 3]) } else if y < 650 { image::Rgb([(x / 40) as u8; 3]) } else { image::Rgb([(seed >> 24) as u8 & 3, 0, 9]) }
         });
         let mut out = vec![];
-        page(&mut out, &img, &m, 600, false, 4, 1);
+        page(&mut out, &img, &m, 600, false, 4);
         assert_eq!(&out[1732..1748], b"jis_b5_182x257mm");
+        let mut two = out.clone();
+        page(&mut two, &img, &m, 600, false, 4);
+        set_total(&mut two, &[0, out.len()]);
+        assert!([0, out.len()].iter().all(|s| two[s + 452..s + 464] == [0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 1]));
         assert_eq!(unpack(&out[1796..], 301, 700, 3), *img.as_raw());
         let mut g = vec![];
-        page(&mut g, &img, &m, 600, true, 4, 1);
+        page(&mut g, &img, &m, 600, true, 4);
         assert_eq!(unpack(&g[1796..], 301, 700, 1).len(), 301 * 700);
         assert_eq!((px(182.0, 600), px(257.0, 600)), (4299, 6071));
     }

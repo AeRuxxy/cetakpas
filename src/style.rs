@@ -116,6 +116,10 @@ pub fn pal(ui: &Ui) -> &'static Pal {
     if ui.visuals().dark_mode { &DARK } else { &LIGHT }
 }
 
+pub fn pal_of(ctx: &Context) -> &'static Pal {
+    if ctx.theme() == Theme::Dark { &DARK } else { &LIGHT }
+}
+
 impl Pal {
     /// Satu-satunya bayangan: kertas, daftar pilihan, dan dialog.
     pub fn shadow(&self) -> Shadow {
@@ -281,6 +285,22 @@ pub fn focus_ring(ui: &Ui, rect: Rect, radius: u8) {
     let c = pal(ui);
     let color = if ui.visuals().dark_mode { c.text } else { c.accent };
     ui.painter().rect_stroke(rect.expand(1.0), radius + 1, Stroke::new(2.0, color), StrokeKind::Outside);
+}
+
+/// Tulisan di tengah dengan panah sebelum dan sesudahnya; `at` berpindah di antara `n` halaman.
+pub fn pager(ui: &mut Ui, text: String, at: &mut usize, n: usize, on: bool) {
+    let w = ui.painter().layout_no_wrap(text.clone(), reg(14.0), Color32::PLACEHOLDER).size().x + 56.0 + 24.0;
+    ui.horizontal(|ui| {
+        ui.set_height(36.0);
+        ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
+        if icon_button(ui, Icon::Left, tr("Previous page", "Halaman sebelumnya"), on && *at > 0).clicked() {
+            *at -= 1;
+        }
+        ui.label(text);
+        if icon_button(ui, Icon::Right, tr("Next page", "Halaman berikutnya"), on && *at + 1 < n).clicked() {
+            *at += 1;
+        }
+    });
 }
 
 pub fn draw(p: &Painter, icon: Icon, o: Pos2, color: Color32) {

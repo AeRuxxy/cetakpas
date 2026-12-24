@@ -5,11 +5,13 @@ use crate::{
     plan::{Layout, Side},
     raster::px,
 };
-use image::{imageops, Rgb, RgbImage};
+use image::{imageops, DynamicImage, ImageDecoder, ImageReader, Rgb, RgbImage};
 use std::{
+    io::Cursor,
     mem::ManuallyDrop,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::SystemTime,
 };
 use windows::{
     Data::Pdf::{PdfDocument, PdfPageRenderOptions},
@@ -50,6 +52,12 @@ impl Source {
         }
     }
 
+    fn stamp(&self) -> Option<(SystemTime, u64)> {
+        let Source::File(p) = self else { return None };
+        let m = std::fs::metadata(p).ok()?;
+        Some((m.modified().ok()?, m.len()))
+    }
+
     fn open(&self) -> Result<Doc, String> {
         match self {
             Source::File(p) => Doc::open(p),
@@ -68,44 +76,60 @@ pub struct Look {
     pub layout: Layout,
 }
 
+/// Berkas yang sudah dibaca.
+struct Opened {
+    source: Source,
+    /// Kapan diubah dan ukurannya; None = bukan berkas di disk
+    stamp: Option<(SystemTime, u64)>,
+    doc: Doc,
+    sizes: Vec<(f32, f32)>,
+}
+
+/// PDF yang terbuka tidak bisa dilepas (lihat `Doc::Pdf`), jadi disimpan di sini dan dipakai lagi.
+static OPEN: Mutex<Vec<Arc<Opened>>> = Mutex::new(vec![]);
+
 /// Beberapa berkas yang dicetak berurutan, dengan nomor halaman bersambung.
-#[derive(Default)]
 pub struct Stack {
-    docs: Vec<(Source, Doc, Vec<(f32, f32)>)>,
+    docs: Vec<Arc<Opened>>,
 }
 
 impl Stack {
-    /// `old` = tumpukan sebelumnya; berkas yang sama diambil dari sana karena PDF yang terbuka tidak pernah dilepas.
-    pub fn open(sources: &[Source], old: &mut Stack) -> Result<Stack, String> {
-        // yang baru dibuka dulu, supaya tumpukan lama tetap utuh kalau ada yang gagal
-        let mut used = vec![];
-        let mut fresh = vec![];
+    /// `fresh` = baca ulang berkas yang sudah berubah di disk; kalau tidak, isinya sama dengan yang terakhir dilihat.
+    pub fn open(sources: &[Source], fresh: bool) -> Result<Stack, String> {
+        let lock = || OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        let mut docs = vec![];
         for f in sources {
-            let found = old.docs.iter().enumerate().position(|(i, d)| !used.contains(&i) && d.0.same(f));
-            used.extend(found);
-            fresh.push(match found {
-                Some(i) => Err(i),
-                None => Ok(f.open().and_then(|d| {
-                    let sizes = (0..d.pages()).map(|i| d.size(i)).collect::<Result<Vec<_>, _>>()?;
-                    if sizes.is_empty() { Err(tr("This file has no pages.", "File ini tidak punya halaman.").into()) } else { Ok((f.clone(), d, sizes)) }
-                }).map_err(|e| if sources.len() > 1 { format!("{}: {e}", f.name()) } else { e })?),
+            let stamp = f.stamp();
+            let old = lock().iter().rfind(|o| o.source.same(f) && (!fresh || o.stamp == stamp)).cloned();
+            docs.push(match old {
+                Some(o) => o,
+                None => {
+                    let o = f.open().and_then(|doc| {
+                        let sizes = (0..doc.pages()).map(|i| doc.size(i)).collect::<Result<Vec<_>, _>>()?;
+                        if sizes.is_empty() { Err(tr("This file has no pages.", "File ini tidak punya halaman.").into()) } else { Ok(Arc::new(Opened { source: f.clone(), stamp, doc, sizes })) }
+                    });
+                    let o = o.map_err(|e| if sources.len() > 1 { format!("{}: {e}", f.name()) } else { e })?;
+                    lock().push(o.clone());
+                    o
+                }
             });
         }
-        let mut old: Vec<_> = std::mem::take(&mut old.docs).into_iter().map(Some).collect();
-        Ok(Stack { docs: fresh.into_iter().map(|x| x.unwrap_or_else(|i| old[i].take().unwrap())).collect() })
+        // gambar yang tidak dipakai siapa pun boleh dilepas
+        lock().retain(|o| matches!(o.doc, Doc::Pdf(_)) || Arc::strong_count(o) > 1);
+        Ok(Stack { docs })
     }
 
     /// Ukuran halaman tiap berkas (mm) dan apakah berkasnya gambar.
     pub fn files(&self) -> Vec<(Vec<(f32, f32)>, bool)> {
-        self.docs.iter().map(|d| (d.2.clone(), matches!(d.1, Doc::Image(_)))).collect()
+        self.docs.iter().map(|d| (d.sizes.clone(), matches!(d.doc, Doc::Image(_)))).collect()
     }
 
     fn at(&self, mut page: usize) -> Result<(&Doc, usize, (f32, f32)), String> {
-        for (_, d, sizes) in &self.docs {
-            if let Some(s) = sizes.get(page) {
-                return Ok((d, page, *s));
+        for d in &self.docs {
+            if let Some(s) = d.sizes.get(page) {
+                return Ok((&d.doc, page, *s));
             }
-            page -= sizes.len();
+            page -= d.sizes.len();
         }
         Err(tr("This page is no longer in the list.", "Halaman ini sudah tidak ada di daftar.").into())
     }
@@ -116,7 +140,7 @@ impl Stack {
             let (d, i, _) = self.at(*p)?;
             return d.compose(i, &look.media, look.margins, look.scale, dpi);
         }
-        let wide = self.docs.first().is_some_and(|d| d.2[0].0 > d.2[0].1);
+        let wide = self.docs.first().is_some_and(|d| d.sizes[0].0 > d.sizes[0].1);
         let g = grid(look, wide, back);
         let mut paper = RgbImage::from_pixel(px(g.w, dpi), px(g.h, dpi), Rgb([255; 3]));
         for (slot, c) in side.iter().zip(&g.cells) {
@@ -132,13 +156,23 @@ impl Stack {
     /// Satu sisi kertas dalam arah yang diterima printer.
     pub fn compose(&self, side: &Side, back: bool, look: &Look, dpi: u32) -> Result<RgbImage, String> {
         let img = self.side(side, back, look, dpi)?;
-        let wide = self.docs.first().is_some_and(|d| d.2[0].0 > d.2[0].1);
+        let wide = self.docs.first().is_some_and(|d| d.sizes[0].0 > d.sizes[0].1);
         Ok(match grid(look, wide, back).turn {
             1 => imageops::rotate90(&img),
             3 => imageops::rotate270(&img),
             _ => img,
         })
     }
+}
+
+/// Gambar yang sudah ditegakkan: HP menyimpan foto apa adanya dan menulis putarannya di EXIF.
+fn photo(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
+    let mut d = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+    // tanpa catatan putaran, atau catatannya rusak: dipakai apa adanya
+    let turn = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = DynamicImage::from_decoder(d)?;
+    img.apply_orientation(turn);
+    Ok(img)
 }
 
 /// Pembagian satu sisi kertas dalam arah baca.
@@ -200,7 +234,7 @@ impl Doc {
 
     fn load(bytes: &[u8]) -> Result<Doc, String> {
         if !bytes.starts_with(b"%PDF") {
-            let img = image::load_from_memory(bytes).map_err(|_| tr("This file isn't a readable PDF, PNG or JPG.", "File ini bukan PDF, PNG, atau JPG yang bisa dibaca."))?;
+            let img = photo(bytes).map_err(|_| tr("This file isn't a readable PDF, PNG or JPG.", "File ini bukan PDF, PNG, atau JPG yang bisa dibaca."))?;
             // latar transparan dicetak putih, bukan hitam
             let mut rgba = img.to_rgba8();
             rgba.pixels_mut().for_each(|p| {
@@ -253,6 +287,9 @@ impl Doc {
         match self {
             Doc::Image(i) => Ok(imageops::resize(i, w, h, imageops::FilterType::Triangle)),
             Doc::Pdf(d) => {
+                // satu dokumen bisa diminta pratinjau dan cetakan bersamaan
+                static ONE: Mutex<()> = Mutex::new(());
+                let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
                 let png = (|| -> windows::core::Result<Vec<u8>> {
                     let s = InMemoryRandomAccessStream::new()?;
                     let o = PdfPageRenderOptions::new()?;
@@ -378,7 +415,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("fitprint_balik_{}.png", std::process::id()));
         // bagian atas halaman hitam, sisanya putih
         RgbImage::from_fn(210, 297, |_, y| Rgb([if y < 60 { 0 } else { 255 }; 3])).save(&p).unwrap();
-        let s = Stack::open(&[Source::File(p.clone())], &mut Stack::default()).unwrap();
+        let s = Stack::open(&[Source::File(p.clone())], true).unwrap();
         for layout in [Layout::Two, Layout::Booklet] {
             let l = look(layout);
             let front = s.compose(&vec![Some(0), Some(0)], false, &l, 25).unwrap();
@@ -401,15 +438,38 @@ mod tests {
         let img = std::env::temp_dir().join(format!("fitprint_tumpuk_{}.png", std::process::id()));
         RgbImage::from_pixel(300, 600, Rgb([0; 3])).save(&img).unwrap();
         let (a, b) = (Source::File(pdf), Source::File(img.clone()));
-        let mut old = Stack::open(&[a.clone(), b.clone()], &mut Stack::default()).unwrap();
+        let old = Stack::open(&[a.clone(), b.clone()], true).unwrap();
         assert_eq!(old.files().iter().map(|f| (f.0.len(), f.1)).collect::<Vec<_>>(), [(1, false), (1, true)]);
         assert!((old.at(1).unwrap().2.0 - 25.4).abs() < 0.1 && old.at(2).is_err());
-        // gagal membuka satu berkas tidak merusak tumpukan lama
-        let e = Stack::open(&[b.clone(), Source::File("tidak ada.pdf".into())], &mut old).err().unwrap();
-        assert!(e.starts_with("tidak ada.pdf: ") && old.docs.len() == 2);
-        // berkas yang sama tidak dibaca ulang
-        std::fs::remove_file(&img).unwrap();
-        assert_eq!(Stack::open(&[b, a], &mut old).unwrap().files()[0].1, true);
+        let e = Stack::open(&[b.clone(), Source::File("tidak ada.pdf".into())], false).err().unwrap();
+        assert!(e.starts_with("tidak ada.pdf: "), "{e}");
+        // mencetak memakai yang sudah dilihat walau berkasnya berubah; membukanya lagi membaca yang baru
+        RgbImage::from_pixel(900, 600, Rgb([0; 3])).save(&img).unwrap();
+        let wide = |fresh| Stack::open(&[b.clone()], fresh).unwrap().files()[0].0[0].0 > 50.0;
+        assert_eq!((wide(false), wide(true)), (false, true));
+        // PDF yang tidak berubah tidak dibuka dua kali
+        let again = Stack::open(&[b, a], true).unwrap();
+        assert!(Arc::ptr_eq(&again.docs[1], &old.docs[0]));
+        let _ = std::fs::remove_file(img);
+    }
+
+    #[test]
+    fn foto_ditegakkan() {
+        let mut j = Cursor::new(vec![]);
+        // atas hitam, bawah putih
+        DynamicImage::ImageRgb8(RgbImage::from_fn(80, 120, |_, y| Rgb([if y < 40 { 0 } else { 255 }; 3]))).write_to(&mut j, image::ImageFormat::Jpeg).unwrap();
+        let j = j.into_inner();
+        let turned = |n: u8| {
+            let exif = [&b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0"[..], &[n, 0, 0, 0, 0, 0, 0, 0]].concat();
+            let Ok(Doc::Image(i)) = Doc::load(&[&j[..2], &[0xff, 0xe1], &(exif.len() as u16 + 2).to_be_bytes(), &exif, &j[2..]].concat()) else { panic!() };
+            i
+        };
+        assert!(turned(1).get_pixel(40, 5)[0] < 60);
+        assert!(turned(3).get_pixel(40, 5)[0] > 200 && turned(3).get_pixel(40, 115)[0] < 60);
+        // 6 = putar 90 derajat searah jarum jam: atasnya pindah ke kanan
+        let r = turned(6);
+        assert_eq!(r.dimensions(), (120, 80));
+        assert!(r.get_pixel(115, 40)[0] < 60 && r.get_pixel(5, 40)[0] > 200);
     }
 
     #[test]

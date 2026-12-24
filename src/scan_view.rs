@@ -417,18 +417,7 @@ impl ScanView {
         if n > 0 {
             let idle = self.busy.is_none();
             let t = tf!("Page {} of {n}", "Halaman {} dari {n}"; self.at + 1);
-            let w = ui.painter().layout_no_wrap(t.clone(), reg(14.0), pl.text).size().x + 56.0 + 24.0;
-            ui.horizontal(|ui| {
-                ui.set_height(36.0);
-                ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                if icon_button(ui, Icon::Left, tr("Previous page", "Halaman sebelumnya"), idle && self.at > 0).clicked() {
-                    self.at -= 1;
-                }
-                ui.label(t);
-                if icon_button(ui, Icon::Right, tr("Next page", "Halaman berikutnya"), idle && self.at + 1 < n).clicked() {
-                    self.at += 1;
-                }
-            });
+            pager(ui, t, &mut self.at, n, idle);
         }
     }
 

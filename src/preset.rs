@@ -21,10 +21,6 @@ pub fn defaults() -> Vec<Preset> {
 }
 
 impl Preset {
-    pub fn custom(&self) -> bool {
-        self.media.key.starts_with("custom_")
-    }
-
     fn line(&self) -> String {
         let clean = |s: &str| s.replace(['\t', '\n', '\r'], " ");
         format!("preset\t{}\t{}\t{}\t{}\t{}\t{}\n", clean(&self.name), self.media.key, self.media.w, self.media.h, clean(&self.kind), self.quality)
@@ -63,7 +59,7 @@ mod tests {
         all.push(Preset { name: "Kartu\tnama".into(), media: Media::custom(90.0, 55.5), kind: "stationery".into(), quality: 5 });
         let back = load(&format!("192.168.1.2\nHP\niso_a4_210x297mm\nGelap\nen\n{}", save(&all)));
         assert_eq!(back[..3], all[..3]);
-        assert_eq!((back[3].name.as_str(), &back[3].media, back[3].custom()), ("Kartu nama", &all[3].media, true));
+        assert_eq!((back[3].name.as_str(), &back[3].media, back[3].media.is_custom()), ("Kartu nama", &all[3].media, true));
         assert_eq!(load("192.168.1.2\nHP\n"), defaults());
         assert!(load(&save(&[])).is_empty());
         // baris rusak dilewati, bukan membuat aplikasi gagal dibuka
