@@ -23,13 +23,13 @@ Tanda sudut di kiri atas kertas kosong dan di gambar menu berarti "rapatkan kert
 ## Warna
 
 - Netral abu-abu, satu aksen biru. Aksen hanya untuk tombol Cetak dan Pindai, fokus, dan sisi kertas yang akan dicetak.
-- Jingga hanya untuk isi terpotong dan tinta menipis, merah untuk gangguan, hijau untuk siap atau selesai.
+- Jingga hanya untuk isi terpotong, tinta menipis, dan pindaian yang belum disimpan, merah untuk gangguan, hijau untuk siap atau selesai.
 - Tema terang, gelap, atau mengikuti Windows. Kertas selalu putih di semua tema; di tema gelap panggungnya abu-abu sedang supaya kertas tidak menyilaukan.
 - Kontras teks minimal 4,5:1 dan garis kontrol 3:1, dijaga oleh tes `kontras_kedua_tema`.
 
 ## Huruf dan bentuk
 
-- Segoe UI: huruf Windows sendiri, terbaca di ukuran kecil dan tidak perlu disertakan. Ukuran 12 sampai 16.
+- Segoe UI: huruf Windows sendiri, terbaca di ukuran kecil dan tidak perlu disertakan. Ukuran 12 sampai 16, dan 18 untuk pertanyaan di menu.
 - Radius 4 untuk kontrol, 6 untuk daftar dan dialog, 0 untuk kertas.
 - Bayangan hanya untuk benda yang benar-benar di atas: kertas, daftar pilihan, dialog. Kartu menu tanpa bayangan.
 - Ikon hanya panah, tambah, dan kurang.

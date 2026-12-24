@@ -80,7 +80,7 @@ impl Scanner {
             let n = (mm / 25.4 * 300.0).round() as u32;
             numbers(&xml, tag).first().map_or(n, |max| n.min(*max))
         };
-        let dpi = numbers(&xml, "XResolution").into_iter().min_by_key(|r| r.abs_diff(s.dpi)).unwrap_or(s.dpi);
+        let dpi = numbers(&xml, "XResolution").into_iter().filter(|r| *r > 0).min_by_key(|r| r.abs_diff(s.dpi)).unwrap_or(s.dpi);
         let body = format!(
             concat!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>"#,
@@ -111,7 +111,12 @@ impl Scanner {
         let page = self.fetch(&job, dpi, cancel);
         if !matches!(page, Ok(Some(_))) {
             // supaya scanner tidak tertinggal sibuk; job yang sudah selesai menjawab 404
-            let _ = self.send("DELETE", &job, "");
+            for _ in 0..5 {
+                if self.send("DELETE", &job, "").is_ok_and(|r| r.status != 503) {
+                    break;
+                }
+                thread::sleep(Duration::from_secs(1));
+            }
         }
         page
     }
@@ -315,7 +320,9 @@ mod tests {
                     let asked = {
                         let mut seen = seen.lock().unwrap();
                         seen.push(req.clone());
-                        seen.iter().filter(|x| x.contains("/NextDocument ")).count()
+                        // permintaan pertama untuk halaman dan untuk batal selalu dijawab sibuk
+                        let start = if req.starts_with("DELETE ") { "DELETE " } else { "GET /eSCL/ScanJobs/" };
+                        seen.iter().filter(|x| x.starts_with(start)).count()
                     };
                     let empty = |status: u16| format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\n\r\n").into_bytes();
                     let reply = if req.starts_with("GET /eSCL/ScannerCapabilities ") {
@@ -325,7 +332,7 @@ mod tests {
                     } else if req.starts_with("POST ") {
                         format!("HTTP/1.1 {post} X\r\nLocation: http://192.0.2.1:80/eSCL/ScanJobs/ab-12\r\nContent-Length: 0\r\n\r\n").into_bytes()
                     } else if req.starts_with("DELETE ") {
-                        empty(200)
+                        empty(if asked == 1 { 503 } else { 200 })
                     } else if stuck {
                         thread::sleep(Duration::from_secs(30));
                         empty(404)
@@ -375,7 +382,7 @@ mod tests {
         let start = Instant::now();
         assert!(matches!(s.page(&SETUP, &cancel), Ok(None)));
         assert!(start.elapsed() < Duration::from_secs(5));
-        assert!(log.lock().unwrap().iter().any(|x| x.starts_with("DELETE /eSCL/ScanJobs/ab-12 ")));
+        assert_eq!(log.lock().unwrap().iter().filter(|x| x.starts_with("DELETE /eSCL/ScanJobs/ab-12 ")).count(), 2);
     }
 
     #[test]

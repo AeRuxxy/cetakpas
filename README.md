@@ -56,7 +56,7 @@ Kalau ada isi yang terpotong, pilih **Paskan** agar halaman diperkecil sampai ma
 1. Di menu, pilih **Pindai ke PDF**.
 2. Taruh kertas menghadap ke kaca, rapatkan ke sudut yang bertanda di scanner.
 3. Pilih ukuran kertas, warna, dan ketajaman, lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
-4. Tekan **Simpan ke PDF**.
+4. Tekan **Simpan halaman ke PDF**, lalu pilih nama dan foldernya.
 
 ## Tes
 
@@ -64,7 +64,7 @@ Kalau ada isi yang terpotong, pilih **Paskan** agar halaman diperkecil sampai ma
 cargo test
 ```
 
-Dua tes butuh printer sungguhan dan dilewati secara bawaan. Keduanya hanya bertanya ke printer, tanpa memakai kertas:
+Tiga tes butuh printer sungguhan dan dilewati secara bawaan. Tidak ada yang memakai kertas, tetapi `pindai_asli` memindai isi kaca scanner dan menyimpannya di folder sementara:
 
 ```powershell
 $env:CETAKPAS_HOST = "192.168.1.25"; cargo test -- --ignored

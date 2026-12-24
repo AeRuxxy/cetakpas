@@ -150,6 +150,7 @@ impl ScanView {
 
     /// Dialog simpan lalu tulis PDF; true kalau tersimpan.
     fn save(&mut self, error: &mut Option<String>) -> bool {
+        *error = None;
         let dialog = rfd::FileDialog::new().set_title("Simpan hasil pindai").add_filter("PDF", &["pdf"]).set_file_name("Pindaian.pdf");
         let Some(p) = dialog.save_file() else { return false };
         let (path, added) = pdf_name(p);
@@ -162,7 +163,6 @@ impl ScanView {
         let pages: Vec<Page> = self.pages.iter().map(|s| s.page.clone()).collect();
         match std::fs::write(&path, scan::pdf(&pages)) {
             Ok(()) => {
-                *error = None;
                 self.saved = Some(name);
                 self.removed = None;
                 true
@@ -257,7 +257,8 @@ impl ScanView {
             p.add(mesh);
         } else if scanning {
             let c = r.center();
-            ui.put(Rect::from_center_size(c - vec2(0.0, 16.0), vec2(24.0, 24.0)), Spinner::new().size(24.0).color(LIGHT.text2));
+            // digambar langsung: ui.put akan menarik baris nomor halaman ke tengah kertas
+            Spinner::new().color(LIGHT.text2).paint_at(ui, Rect::from_center_size(c - vec2(0.0, 16.0), vec2(24.0, 24.0)));
             let t = match self.busy.as_ref().and_then(|b| b.replace) {
                 Some(i) => format!("Memindai ulang halaman {}", i + 1),
                 None => format!("Memindai halaman {}", n + 1),
