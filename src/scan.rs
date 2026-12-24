@@ -290,9 +290,9 @@ fn band(img: &RgbImage, dpi: u32) -> (u32, u32) {
         v.sort_unstable();
         v[32] < 120 && v[57] - v[6] <= 90
     };
-    let bottom = (0..most.min(h)).take_while(|i| dark(w, &|x| (x, h - 1 - i))).count() as u32;
+    let bottom = (0..most.min(h / 4)).take_while(|i| dark(w, &|x| (x, h - 1 - i))).count() as u32;
     // pojok kanan bawah milik pita bawah, jangan ikut menilai pita kanan
-    let right = (0..most.min(w)).take_while(|i| dark(h - bottom, &|y| (w - 1 - i, y))).count() as u32;
+    let right = (0..most.min(w / 4)).take_while(|i| dark(h - bottom, &|y| (w - 1 - i, y))).count() as u32;
     (right, bottom)
 }
 
@@ -357,7 +357,7 @@ fn paper(img: &RgbImage, dpi: u32) -> Option<[u32; 4]> {
     let area = |n: usize| n as f32 * (b as f32 / mm).powi(2);
     // isi lain di luar kotak: foto di halaman seputih tutup, atau dua kertas; memotong akan membuang sebagian
     let outside = (0..nx * ny).filter(|i| all[*i] && !((x0..=x1).contains(&(i % nx)) && (y0..=y1).contains(&(i / nx)))).count();
-    if area(n) < 300.0 || area(outside) > 100.0 || (n as f32) < 0.6 * ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32 {
+    if area(n) < 300.0 || area(outside) > 30.0 || (n as f32) < 0.6 * ((x1 - x0 + 1) * (y1 - y0 + 1)) as f32 {
         return None;
     }
     // menyentuh blok terluar = kertas sampai ke tepi
@@ -367,13 +367,14 @@ fn paper(img: &RgbImage, dpi: u32) -> Option<[u32; 4]> {
     let (w, h) = ((r - l) as f32 / mm, (d - t) as f32 / mm);
     for (a, c) in [(210.0, 297.0), (182.0, 257.0), (148.0, 210.0)] {
         for (pw, ph) in [(a, c), (c, a)] {
-            if (w - pw).abs() <= 3.0 && (h - ph).abs() <= 3.0 {
+            // lebih besar dari ukuran baku berarti miring; memaksakan ukurannya memotong sudut kertas
+            if (-3.0..=1.5).contains(&(w - pw)) && (-3.0..=1.5).contains(&(h - ph)) {
                 return Some([l, t, to_px(pw).min(uw - l), to_px(ph).min(uh - t)]);
             }
         }
     }
     // buang bayangan tepi kertas
-    let trim = to_px(0.3);
+    let trim = to_px(0.3).min((b - 1) / 2);
     let (l, t) = (if l > 0 { l + trim } else { 0 }, if t > 0 { t + trim } else { 0 });
     let (r, d) = (if r < uw { r - trim } else { r }, if d < uh { d - trim } else { d });
     Some([l, t, r - l, d - t])
@@ -633,7 +634,10 @@ mod tests {
         assert!([x, y, x + w, y + h].iter().zip([40.0, 70.0, 100.0, 170.0]).all(|(a, b)| (a - b).abs() <= 1.5), "{got:?}");
         let [_, _, w, h] = mm_box(paper(&glass(243, Some([20.0, 10.0, 100.0, 140.0, 3.0])), 150).unwrap());
         assert!((w - 107.2).abs() < 3.0 && (h - 145.0).abs() < 3.0, "miring {w} x {h}");
+        let [_, _, w, h] = mm_box(paper(&glass(243, Some([2.0, 0.0, 182.0, 257.0, 0.8])), 150).unwrap());
+        assert!(w > 183.0 && h > 257.0, "B5 miring jangan dipotong ke ukuran baku: {w} x {h}");
         assert_eq!(band(&glass(243, None), 150), (0, 11));
+        assert_eq!(band(&RgbImage::new(20, 20), 150), (5, 5));
         assert!(paper(&glass(243, None), 150).is_none());
         assert!(paper(&RgbImage::from_pixel(1275, 1754, Rgb([243; 3])), 150).is_none());
         // kertas seputih tutup dengan satu foto kecil 12 x 15 mm (di bawah 3 cm2)

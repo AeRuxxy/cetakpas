@@ -233,15 +233,16 @@ impl ScanView {
         }
         section(ui, "Halaman ini", |ui| {
             let Some(s) = self.pages.get(self.at) else { return };
-            let (edge, mut whole, auto) = (s.page.found, s.page.whole, s.auto);
+            let (edge, mut whole, lost) = (s.page.edge.is_some(), s.page.whole, s.auto && !s.page.found);
             if edge {
                 row(ui, "Tepi", |ui, _| {
                     if segments(ui, "Tepi", FIELD, &mut whole, &[(false, "Dipotong"), (true, "Utuh")]) {
                         self.set_whole(whole);
                     }
                 });
-            } else if auto {
-                ui.label(RichText::new("Tepi kertas tidak terlihat, jadi tidak dipotong. Pilih ukuran kertasnya lalu pindai ulang kalau perlu.").font(reg(12.5)).color(pl.muted));
+            }
+            if lost {
+                ui.label(RichText::new("Tepi kertas tidak terlihat, jadi ukurannya tidak disesuaikan. Pilih ukuran kertasnya lalu pindai ulang kalau perlu.").font(reg(12.5)).color(pl.muted));
             }
             ui.horizontal(|ui| {
                 if button(ui, "Putar", 0.0, 36.0, Kind::Plain, true).clicked() {
