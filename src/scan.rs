@@ -2,6 +2,7 @@
 use crate::lang::{tf, tr};
 use crate::{
     ipp::{http, Reply, Request},
+    ocr::Word,
     worker::PREVIEW_DPI,
 };
 use image::{codecs::jpeg::JpegEncoder, imageops, ImageFormat, RgbImage};
@@ -247,7 +248,7 @@ fn sof(j: &[u8]) -> Option<(u32, u32, u8)> {
     }
 }
 
-fn decode(jpeg: &[u8]) -> Res<RgbImage> {
+pub(crate) fn decode(jpeg: &[u8]) -> Res<RgbImage> {
     let img = image::load_from_memory_with_format(jpeg, ImageFormat::Jpeg);
     Ok(img.map_err(|e| tf!("The scan can't be read. Scan this page again. ({e})", "Hasil pindai tidak bisa dibaca. Pindai ulang halaman ini. ({e})"))?.to_rgb8())
 }
@@ -388,8 +389,83 @@ fn paper(img: &RgbImage, dpi: u32) -> Option<[u32; 4]> {
     Some([l, t, r - l, d - t])
 }
 
+/// Lebar maju Helvetica (per 1000) untuk kode WinAnsi 32..=255, dari berkas AFM Core 14 Adobe (Helvetica.afm); 0 = kode tak terpakai.
+#[rustfmt::skip]
+const WIDTHS: [u16; 224] = [
+    278, 278, 355, 556, 556, 889, 667, 191, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556,
+    1015, 667, 667, 722, 722, 667, 611, 778, 722, 278, 500, 667, 556, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 278, 278, 278, 469, 556,
+    333, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500, 222, 833, 556, 556,
+    556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584, 0,
+    556, 0, 222, 556, 333, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0,
+    0, 222, 222, 333, 333, 350, 556, 1000, 333, 1000, 500, 333, 944, 0, 500, 667,
+    278, 333, 556, 556, 556, 556, 260, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+    400, 584, 333, 333, 333, 556, 537, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    667, 667, 667, 667, 667, 667, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    556, 556, 556, 556, 556, 556, 889, 500, 556, 556, 556, 556, 278, 278, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
+];
+
+/// Teks ke byte WinAnsi; karakter yang tidak ada di sana dibuang.
+fn win_ansi(text: &str) -> Vec<u8> {
+    // kode 0x80..=0x9F; '\0' = tak terpakai
+    const HIGH: &str = "€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ";
+    text.chars()
+        .filter_map(|c| match c {
+            ' '..='~' | '\u{a0}'..='\u{ff}' => Some(c as u8),
+            '\0' => None,
+            _ => HIGH.chars().position(|h| h == c).map(|i| 0x80 + i as u8),
+        })
+        .collect()
+}
+
+/// Lebar teks WinAnsi dalam satuan per 1000 ukuran huruf.
+fn width(text: &[u8]) -> u32 {
+    text.iter().map(|&b| WIDTHS[b as usize - 32] as u32).sum()
+}
+
+/// Blok teks tak terlihat di atas gambar. `w`, `h` = halaman sebelum diputar (poin); kata memakai bingkai tegak.
+fn text_layer(words: &[Word], turn: u8, dpi: u32, w: f64, h: f64) -> Vec<u8> {
+    // dari bingkai tegak (y ke atas) ke halaman sebelum /Rotate
+    let (matrix, height) = match turn % 4 {
+        1 => (format!("0 1 -1 0 {w:.4} 0"), w),
+        2 => (format!("-1 0 0 -1 {w:.4} {h:.4}"), h),
+        3 => (format!("0 -1 1 0 0 {h:.4}"), w),
+        _ => ("1 0 0 1 0 0".into(), h),
+    };
+    let pt = |px: f32| px as f64 * 72.0 / dpi as f64;
+    let mut out = format!("\nq {matrix} cm BT 3 Tr\n").into_bytes();
+    for word in words {
+        let text = win_ansi(&word.text);
+        let wide = width(&text);
+        if wide == 0 || word.w <= 0.0 || word.h <= 0.0 {
+            continue;
+        }
+        // kotak OCR pas di tinta: tinggi huruf bergantung ada tidaknya huruf naik dan turun
+        let up = if word.text.chars().all(|c| "acegmnopqrsuvwxyz.,:;-".contains(c)) { 0.523 } else { 0.718 };
+        let down = if word.text.chars().any(|c| "gjpqy()".contains(c)) { 0.207 } else { 0.0 };
+        let size = pt(word.h) / (up + down);
+        let base = height - pt(word.y + word.h) + down * size;
+        let stretch = pt(word.w) / (wide as f64 / 1000.0 * size) * 100.0;
+        out.extend(format!("/F0 {size:.2} Tf {stretch:.2} Tz 1 0 0 1 {:.2} {base:.2} Tm (", pt(word.x)).bytes());
+        for b in text {
+            if matches!(b, b'(' | b')' | b'\\') {
+                out.push(b'\\');
+            }
+            out.push(b);
+        }
+        // spasi di akhir supaya salinan satu baris tetap terpisah per kata
+        out.extend(b" ) Tj\n");
+    }
+    out.extend(b"ET Q");
+    out
+}
+
 /// PDF 1.4 sekecil mungkin; byte JPEG ditanam apa adanya.
-pub fn pdf(pages: &[Page]) -> Vec<u8> {
+/// `text` kosong = tanpa lapisan teks, selain itu satu isian per halaman.
+pub fn pdf(pages: &[Page], text: &[Vec<Word>]) -> Vec<u8> {
     fn object(out: &mut Vec<u8>, at: &mut Vec<usize>, dict: &str, stream: Option<&[u8]>) {
         at.push(out.len());
         out.extend(format!("{} 0 obj\n{dict}\n", at.len()).bytes());
@@ -405,21 +481,28 @@ pub fn pdf(pages: &[Page]) -> Vec<u8> {
     object(&mut out, &mut at, "<< /Type /Catalog /Pages 2 0 R >>", None);
     let kids: String = (0..pages.len()).map(|i| format!("{} 0 R ", 3 + i * 3)).collect();
     object(&mut out, &mut at, &format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", pages.len()), None);
+    // satu huruf untuk semua halaman, ditaruh setelah objek halaman terakhir
+    let font = 3 + pages.len() * 3;
+    let fonts = if text.is_empty() { String::new() } else { format!(" /Font << /F0 {font} 0 R >>") };
     for (i, p) in pages.iter().enumerate() {
         let n = 3 + i * 3;
         let pt = |px: u32| px as f64 * 72.0 / p.dpi as f64;
         let [x, y, cw, ch] = p.crop();
         let (w, h) = (pt(cw), pt(ch));
         let page = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Rotate {} /Resources << /XObject << /Im0 {} 0 R >> >> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w:.4} {h:.4}] /Rotate {} /Resources << /XObject << /Im0 {} 0 R >>{fonts} >> /Contents {} 0 R >>",
             (p.turn % 4) as u32 * 90,
             n + 2,
             n + 1,
         );
         object(&mut out, &mut at, &page, None);
         // gambar tetap utuh; digeser dan dijepit ke halaman. y PDF naik, y potongan turun
-        let draw = format!("q 0 0 {w:.4} {h:.4} re W n {:.4} 0 0 {:.4} {:.4} {:.4} cm /Im0 Do Q", pt(p.px.0), pt(p.px.1), -pt(x), -pt(p.px.1 - y - ch));
-        object(&mut out, &mut at, &format!("<< /Length {} >>", draw.len()), Some(draw.as_bytes()));
+        let mut draw = format!("q 0 0 {w:.4} {h:.4} re W n {:.4} 0 0 {:.4} {:.4} {:.4} cm /Im0 Do Q", pt(p.px.0), pt(p.px.1), -pt(x), -pt(p.px.1 - y - ch))
+        .into_bytes();
+        if let Some(words) = text.get(i) {
+            draw.extend(text_layer(words, p.turn, p.dpi, w, h));
+        }
+        object(&mut out, &mut at, &format!("<< /Length {} >>", draw.len()), Some(&draw));
         let image = format!(
             "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{} /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>",
             p.px.0,
@@ -428,6 +511,9 @@ pub fn pdf(pages: &[Page]) -> Vec<u8> {
             p.jpeg.len(),
         );
         object(&mut out, &mut at, &image, Some(&p.jpeg));
+    }
+    if !text.is_empty() {
+        object(&mut out, &mut at, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>", None);
     }
     let xref = out.len();
     out.extend(format!("xref\n0 {}\n0000000000 65535 f\r\n", at.len() + 1).bytes());
@@ -581,7 +667,7 @@ mod tests {
         let page = |w: u32, h: u32, gray: bool, turn: u8| Page { jpeg: Arc::new(jpeg(w, h, gray)), px: (w, h), dpi: 100, gray, turn, edge: None, whole: false, found: false };
         let pages = [page(400, 600, true, 0), page(500, 300, false, 1)];
         let path = std::env::temp_dir().join(format!("fitprint_pindai_{}.pdf", std::process::id()));
-        std::fs::write(&path, pdf(&pages)).unwrap();
+        std::fs::write(&path, pdf(&pages, &[])).unwrap();
         let d = Doc::open(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!(d.pages(), 2);
@@ -703,7 +789,7 @@ mod tests {
         JpegEncoder::new_with_quality(&mut jpeg, 95).encode_image(&img).unwrap();
         let page = Page { jpeg: Arc::new(jpeg), px: img.dimensions(), dpi: 100, gray: false, turn: 1, edge: Some([x, y, w, h]), whole: false, found: true };
         let path = std::env::temp_dir().join(format!("fitprint_potong_{}.pdf", std::process::id()));
-        std::fs::write(&path, pdf(std::slice::from_ref(&page))).unwrap();
+        std::fs::write(&path, pdf(std::slice::from_ref(&page), &[])).unwrap();
         let d = Doc::open(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         let (got, want) = (d.size(0).unwrap(), page.size());
@@ -718,6 +804,67 @@ mod tests {
         // selain keempat tanda, halaman putih: hitam di luar potongan tidak terlihat
         let black = out.enumerate_pixels().filter(|(px, py, p)| p[0] < 30 && !(*px + 23 >= ow && *py < 23)).count();
         assert_eq!(black, 0);
+    }
+
+    fn word(text: &str, x: f32, y: f32, w: f32, h: f32) -> Word {
+        Word { text: text.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn tanpa_teks_byte_tidak_berubah() {
+        let p = |turn, edge, gray| Page { jpeg: Arc::new(b"abc".to_vec()), px: (400, 600), dpi: 100, gray, turn, edge, whole: false, found: false };
+        let b = pdf(&[p(0, None, true), p(1, Some([10, 20, 300, 400]), false)], &[]);
+        // panjang dan sidik FNV-1a keluaran sebelum ada lapisan teks
+        let hash = b.iter().fold(0xcbf29ce484222325u64, |h, &c| (h ^ c as u64).wrapping_mul(0x100000001b3));
+        assert_eq!((b.len(), hash), (1274, 0x463669cff9337af8));
+    }
+
+    #[test]
+    fn teks_disandikan_dan_di_escape() {
+        assert_eq!(win_ansi("a(é)\\€’\u{4e2d}\n\0"), b"a(\xe9)\\\x80\x92");
+        let layer = text_layer(&[word("(a\\b)", 0.0, 0.0, 10.0, 10.0), word("\u{4e2d}", 0.0, 0.0, 10.0, 10.0)], 0, 72, 100.0, 100.0);
+        let layer = String::from_utf8(layer).unwrap();
+        assert!(layer.contains(r"(\(a\\b\) ) Tj") && layer.matches("Tj").count() == 1, "{layer}");
+    }
+
+    #[test]
+    fn lebar_kata_sama_dengan_kotaknya() {
+        assert_eq!((WIDTHS.len(), width(b"Hello"), width(b" "), width(&win_ansi("é—"))), (224, 722 + 556 + 222 + 222 + 556, 278, 556 + 1000));
+        // 144 px pada 144 dpi = 72 pt; kata berhuruf naik tanpa huruf turun
+        let layer = String::from_utf8(text_layer(&[word("Hello", 20.0, 40.0, 144.0, 28.72)], 0, 144, 200.0, 100.0)).unwrap();
+        let size = 14.36 / 0.718;
+        let stretch = 72.0 / (2.278 * size) * 100.0;
+        assert!(layer.contains(&format!("/F0 {size:.2} Tf {stretch:.2} Tz 1 0 0 1 10.00 65.64 Tm (Hello ) Tj")), "{layer}");
+    }
+
+    #[test]
+    fn pdf_berteks_tetap_sama_gambarnya() {
+        let page = |turn| Page { jpeg: Arc::new(jpeg(400, 600, true)), px: (400, 600), dpi: 100, gray: true, turn, edge: None, whole: false, found: false };
+        let pages = [page(0), page(1), page(2), page(3)];
+        let text: Vec<Vec<Word>> = (0..4).map(|_| vec![word("tak (terlihat) \\", 100.0, 100.0, 200.0, 40.0)]).collect();
+        let open = |name: &str, bytes: Vec<u8>| {
+            let path = std::env::temp_dir().join(format!("fitprint_{name}_{}.pdf", std::process::id()));
+            std::fs::write(&path, bytes).unwrap();
+            let d = Doc::open(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            d
+        };
+        let bytes = pdf(&pages, &text);
+        // tiap isian xref menunjuk awal objeknya
+        let all = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(all.contains("/Size 16 ") && all.matches("/Font << /F0 15 0 R >>").count() == 4);
+        let at = bytes.windows(6).rposition(|w| w == b"\nxref\n").unwrap() + 1;
+        let table = String::from_utf8_lossy(&bytes[at..]).into_owned();
+        for (i, line) in table.lines().skip(3).take(15).enumerate() {
+            let offset: usize = line[..10].parse().unwrap();
+            assert!(bytes[offset..].starts_with(format!("{} 0 obj", i + 1).as_bytes()), "objek {}", i + 1);
+        }
+        let (with, without) = (open("berteks", bytes), open("polos", pdf(&pages, &[])));
+        for (i, p) in pages.iter().enumerate() {
+            let m = Media::custom(p.size().0, p.size().1);
+            let shot = |d: &Doc| d.compose(i, &m, [0.0; 4], Scale::Actual, 100).unwrap();
+            assert!(shot(&with) == shot(&without), "halaman {i}");
+        }
     }
 
     /// Cek gambar pindaian asli: FITPRINT_GAMBAR="a.jpg;150;b.jpg;300" cargo test cek_gambar -- --ignored --nocapture
@@ -754,7 +901,7 @@ mod tests {
         let p = s.page(&Setup { w: 210.0, h: 297.0, gray: true, dpi, auto: true }, &AtomicBool::new(false)).unwrap().unwrap();
         let took = start.elapsed();
         let path = std::env::temp_dir().join("fitprint_pindai_asli.pdf");
-        std::fs::write(&path, pdf(std::slice::from_ref(&p))).unwrap();
+        std::fs::write(&path, pdf(std::slice::from_ref(&p), &[])).unwrap();
         println!("{} | {:?} px, {} dpi, gray {}, {} byte | {took:.1?}", path.display(), p.px, p.dpi, p.gray, p.jpeg.len());
         println!("kertas ditemukan {}: {:?} px = {:?} mm", p.found, p.edge, p.size());
         assert_eq!(Doc::open(&path).unwrap().pages(), 1);

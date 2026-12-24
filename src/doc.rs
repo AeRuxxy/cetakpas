@@ -1,8 +1,16 @@
 //! Buka PDF (mesin bawaan Windows) atau gambar, lalu susun halamannya di atas kertas.
 use crate::lang::{tf, tr};
-use crate::{ipp::Media, raster::px};
+use crate::{
+    ipp::Media,
+    plan::{Layout, Side},
+    raster::px,
+};
 use image::{imageops, Rgb, RgbImage};
-use std::{mem::ManuallyDrop, path::Path};
+use std::{
+    mem::ManuallyDrop,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use windows::{
     Data::Pdf::{PdfDocument, PdfPageRenderOptions},
     Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream},
@@ -18,6 +26,166 @@ pub enum Scale {
     Fill,
 }
 
+/// Asal halaman yang dicetak.
+#[derive(Clone)]
+pub enum Source {
+    File(PathBuf),
+    /// PDF di memori, dari hasil pindai yang difotokopi
+    Scan(Arc<Vec<u8>>),
+}
+
+impl Source {
+    pub fn name(&self) -> String {
+        match self {
+            Source::File(p) => p.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            Source::Scan(_) => tr("Scanned pages", "Halaman pindaian").into(),
+        }
+    }
+
+    pub fn same(&self, o: &Source) -> bool {
+        match (self, o) {
+            (Source::File(a), Source::File(b)) => a == b,
+            (Source::Scan(a), Source::Scan(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    fn open(&self) -> Result<Doc, String> {
+        match self {
+            Source::File(p) => Doc::open(p),
+            Source::Scan(b) => Doc::load(b),
+        }
+    }
+}
+
+/// Susunan kertas yang dipilih pengguna.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Look {
+    pub media: Media,
+    pub margins: [f32; 4],
+    /// Hanya dipakai kalau satu halaman per sisi; selain itu halaman dipaskan ke kotaknya
+    pub scale: Scale,
+    pub layout: Layout,
+}
+
+/// Beberapa berkas yang dicetak berurutan, dengan nomor halaman bersambung.
+#[derive(Default)]
+pub struct Stack {
+    docs: Vec<(Source, Doc, Vec<(f32, f32)>)>,
+}
+
+impl Stack {
+    /// `old` = tumpukan sebelumnya; berkas yang sama diambil dari sana karena PDF yang terbuka tidak pernah dilepas.
+    pub fn open(sources: &[Source], old: &mut Stack) -> Result<Stack, String> {
+        // yang baru dibuka dulu, supaya tumpukan lama tetap utuh kalau ada yang gagal
+        let mut used = vec![];
+        let mut fresh = vec![];
+        for f in sources {
+            let found = old.docs.iter().enumerate().position(|(i, d)| !used.contains(&i) && d.0.same(f));
+            used.extend(found);
+            fresh.push(match found {
+                Some(i) => Err(i),
+                None => Ok(f.open().and_then(|d| {
+                    let sizes = (0..d.pages()).map(|i| d.size(i)).collect::<Result<Vec<_>, _>>()?;
+                    if sizes.is_empty() { Err(tr("This file has no pages.", "File ini tidak punya halaman.").into()) } else { Ok((f.clone(), d, sizes)) }
+                }).map_err(|e| if sources.len() > 1 { format!("{}: {e}", f.name()) } else { e })?),
+            });
+        }
+        let mut old: Vec<_> = std::mem::take(&mut old.docs).into_iter().map(Some).collect();
+        Ok(Stack { docs: fresh.into_iter().map(|x| x.unwrap_or_else(|i| old[i].take().unwrap())).collect() })
+    }
+
+    /// Ukuran halaman tiap berkas (mm) dan apakah berkasnya gambar.
+    pub fn files(&self) -> Vec<(Vec<(f32, f32)>, bool)> {
+        self.docs.iter().map(|d| (d.2.clone(), matches!(d.1, Doc::Image(_)))).collect()
+    }
+
+    fn at(&self, mut page: usize) -> Result<(&Doc, usize, (f32, f32)), String> {
+        for (_, d, sizes) in &self.docs {
+            if let Some(s) = sizes.get(page) {
+                return Ok((d, page, *s));
+            }
+            page -= sizes.len();
+        }
+        Err(tr("This page is no longer in the list.", "Halaman ini sudah tidak ada di daftar.").into())
+    }
+
+    /// Satu sisi kertas dalam arah baca, yaitu seperti di pratinjau.
+    pub fn side(&self, side: &Side, back: bool, look: &Look, dpi: u32) -> Result<RgbImage, String> {
+        if let (Layout::One, [Some(p)]) = (look.layout, &side[..]) {
+            let (d, i, _) = self.at(*p)?;
+            return d.compose(i, &look.media, look.margins, look.scale, dpi);
+        }
+        let wide = self.docs.first().is_some_and(|d| d.2[0].0 > d.2[0].1);
+        let g = grid(look, wide, back);
+        let mut paper = RgbImage::from_pixel(px(g.w, dpi), px(g.h, dpi), Rgb([255; 3]));
+        for (slot, c) in side.iter().zip(&g.cells) {
+            let Some(p) = slot else { continue };
+            let (d, i, size) = self.at(*p)?;
+            let l = place(size, (c[2], c[3]), [0.0; 4], Scale::Fit);
+            let img = d.draw(i, &l, dpi)?;
+            imageops::replace(&mut paper, &img, px(c[0] + l.x, dpi) as i64, px(c[1] + l.y, dpi) as i64);
+        }
+        Ok(paper)
+    }
+
+    /// Satu sisi kertas dalam arah yang diterima printer.
+    pub fn compose(&self, side: &Side, back: bool, look: &Look, dpi: u32) -> Result<RgbImage, String> {
+        let img = self.side(side, back, look, dpi)?;
+        let wide = self.docs.first().is_some_and(|d| d.2[0].0 > d.2[0].1);
+        Ok(match grid(look, wide, back).turn {
+            1 => imageops::rotate90(&img),
+            3 => imageops::rotate270(&img),
+            _ => img,
+        })
+    }
+}
+
+/// Pembagian satu sisi kertas dalam arah baca.
+#[derive(Debug, PartialEq)]
+pub struct Grid {
+    pub w: f32,
+    pub h: f32,
+    /// Putaran searah jarum jam (kelipatan 90 derajat) dari arah baca ke arah kertas di printer
+    pub turn: u8,
+    /// Tepi tak tercetak dalam arah baca: atas, kanan, bawah, kiri
+    pub margins: [f32; 4],
+    /// x, y, lebar, tinggi (mm)
+    pub cells: Vec<[f32; 4]>,
+}
+
+/// `wide` = halaman berkasnya melintang.
+pub fn grid(look: &Look, wide: bool, back: bool) -> Grid {
+    let (pw, ph) = (look.media.w, look.media.h);
+    let [t, r, b, l] = look.margins;
+    let (cols, rows, land) = match look.layout {
+        Layout::One => (1, 1, pw > ph),
+        Layout::Two if wide => (1, 2, false),
+        Layout::Two | Layout::Booklet => (2, 1, true),
+        Layout::Four => (2, 2, wide),
+    };
+    let turned = pw != ph && land != (pw > ph);
+    // Kertas dibalik ke samping, jadi tepi kiri lembar pindah ke kanan. Supaya sisi belakang tidak
+    // terbaca terbalik saat lembar melintang dibuka seperti buku, putarannya berlawanan.
+    let turn = match (turned, back) {
+        (false, _) => 0,
+        (true, false) => 1,
+        (true, true) => 3,
+    };
+    let (w, h) = if turned { (ph, pw) } else { (pw, ph) };
+    let margins = match turn {
+        1 => [r, b, l, t],
+        3 => [l, t, r, b],
+        _ => look.margins,
+    };
+    // tepi disamakan kiri-kanan dan atas-bawah supaya semua halaman sama besar dan lipatan buku tepat di tengah
+    let (mx, my) = (margins[1].max(margins[3]), margins[0].max(margins[2]));
+    let gap = if look.layout == Layout::Booklet { 0.0 } else { 4.0 };
+    let (cw, ch) = ((w - 2.0 * mx - gap * (cols - 1) as f32) / cols as f32, (h - 2.0 * my - gap * (rows - 1) as f32) / rows as f32);
+    let cells = (0..cols * rows).map(|i| [mx + (i % cols) as f32 * (cw + gap), my + (i / cols) as f32 * (ch + gap), cw, ch]).collect();
+    Grid { w, h, turn, margins, cells }
+}
+
 pub enum Doc {
     /// Sengaja tidak pernah dilepas: Windows.Data.Pdf crash saat proses ditutup
     /// kalau dokumen yang sudah dirender dilepas lebih dulu.
@@ -27,9 +195,12 @@ pub enum Doc {
 
 impl Doc {
     pub fn open(path: &Path) -> Result<Doc, String> {
-        let bytes = std::fs::read(path).map_err(|e| tf!("Couldn't open the file: {e}", "File tidak bisa dibuka: {e}"))?;
+        Doc::load(&std::fs::read(path).map_err(|e| tf!("Couldn't open the file: {e}", "File tidak bisa dibuka: {e}"))?)
+    }
+
+    fn load(bytes: &[u8]) -> Result<Doc, String> {
         if !bytes.starts_with(b"%PDF") {
-            let img = image::load_from_memory(&bytes).map_err(|_| tr("This file isn't a readable PDF, PNG or JPG.", "File ini bukan PDF, PNG, atau JPG yang bisa dibaca."))?;
+            let img = image::load_from_memory(bytes).map_err(|_| tr("This file isn't a readable PDF, PNG or JPG.", "File ini bukan PDF, PNG, atau JPG yang bisa dibaca."))?;
             // latar transparan dicetak putih, bukan hitam
             let mut rgba = img.to_rgba8();
             rgba.pixels_mut().for_each(|p| {
@@ -41,7 +212,7 @@ impl Doc {
         (|| -> windows::core::Result<Doc> {
             let s = InMemoryRandomAccessStream::new()?;
             let w = DataWriter::CreateDataWriter(&s)?;
-            w.WriteBytes(&bytes)?;
+            w.WriteBytes(bytes)?;
             w.StoreAsync()?.join()?;
             w.DetachStream()?;
             s.Seek(0)?;
@@ -107,15 +278,18 @@ impl Doc {
         }
     }
 
+    /// Halaman sebesar tempatnya, sudah diputar searah tempat itu.
+    fn draw(&self, page: usize, l: &Place, dpi: u32) -> Result<RgbImage, String> {
+        let (tw, th) = (px(l.w, dpi).max(1), px(l.h, dpi).max(1));
+        let img = self.render(page, if l.turn { th } else { tw }, if l.turn { tw } else { th })?;
+        Ok(if l.turn { imageops::rotate90(&img) } else { img })
+    }
+
     /// Gambar satu lembar kertas persis seperti yang akan dicetak.
     pub fn compose(&self, page: usize, media: &Media, margins: [f32; 4], scale: Scale, dpi: u32) -> Result<RgbImage, String> {
         let (pw, ph) = self.size(page)?;
         let l = place((pw, ph), (media.w, media.h), margins, scale);
-        let (tw, th) = (px(l.w, dpi).max(1), px(l.h, dpi).max(1));
-        let mut img = self.render(page, if l.turn { th } else { tw }, if l.turn { tw } else { th })?;
-        if l.turn {
-            img = imageops::rotate90(&img);
-        }
+        let img = self.draw(page, &l, dpi)?;
         let mut paper = RgbImage::from_pixel(px(media.w, dpi), px(media.h, dpi), Rgb([255; 3]));
         let at = |mm: f32| (mm / 25.4 * dpi as f32).round() as i64;
         imageops::replace(&mut paper, &img, at(l.x), at(l.y));
@@ -175,6 +349,67 @@ mod tests {
         let g = place((210.0, 297.0), B5, M, Scale::Fill);
         assert!(g.w >= 181.99 && g.h >= 256.99);
         assert!(place((297.0, 210.0), B5, M, Scale::Fit).turn);
+    }
+
+    fn look(layout: Layout) -> Look {
+        Look { media: Media { key: "iso_a4_210x297mm".into(), w: 210.0, h: 297.0 }, margins: M, scale: Scale::Fit, layout }
+    }
+
+    #[test]
+    fn pembagian_kertas() {
+        let g = grid(&look(Layout::Two), false, false);
+        assert_eq!((g.w, g.h, g.turn, g.cells.len()), (297.0, 210.0, 1, 2));
+        assert_eq!(g.margins, [3.0, 12.7, 3.0, 3.0]);
+        assert!(g.cells[0][0] >= 12.7 && g.cells[1][0] + g.cells[1][2] <= 297.0 - 12.69);
+        assert_eq!((g.cells[0][2], g.cells[0][3]), (g.cells[1][2], g.cells[1][3]));
+        // halaman melintang ditumpuk di kertas tegak, tanpa diputar
+        let g = grid(&look(Layout::Two), true, false);
+        assert_eq!((g.w, g.turn, g.cells[0][0]), (210.0, 0, g.cells[1][0]));
+        assert_eq!((grid(&look(Layout::Four), false, true).turn, grid(&look(Layout::Four), true, true).turn), (0, 3));
+        // lipatan buku tepat di tengah
+        let g = grid(&look(Layout::Booklet), false, true);
+        assert_eq!(g.turn, 3);
+        assert!((g.cells[1][0] - 148.5).abs() < 0.01 && (g.cells[0][0] + g.cells[0][2] - 148.5).abs() < 0.01);
+    }
+
+    /// Balik lembar ke samping secara sungguhan: tepi atas kedua sisi harus di ujung kertas yang sama.
+    #[test]
+    fn belakang_tidak_terbalik() {
+        let p = std::env::temp_dir().join(format!("fitprint_balik_{}.png", std::process::id()));
+        // bagian atas halaman hitam, sisanya putih
+        RgbImage::from_fn(210, 297, |_, y| Rgb([if y < 60 { 0 } else { 255 }; 3])).save(&p).unwrap();
+        let s = Stack::open(&[Source::File(p.clone())], &mut Stack::default()).unwrap();
+        for layout in [Layout::Two, Layout::Booklet] {
+            let l = look(layout);
+            let front = s.compose(&vec![Some(0), Some(0)], false, &l, 25).unwrap();
+            let back = s.compose(&vec![Some(0), Some(0)], true, &l, 25).unwrap();
+            assert_eq!(front.dimensions(), (px(210.0, 25), px(297.0, 25)));
+            let dark = |i: &RgbImage, left: bool| {
+                let half = i.width() / 2;
+                i.enumerate_pixels().filter(|(x, _, c)| (*x < half) == left && c[0] < 100).count()
+            };
+            // sisi belakang dilihat setelah dibalik ke samping, jadi kirinya adalah kanan sisi depan
+            assert!(dark(&front, false) > 100 && dark(&front, true) == 0, "{layout:?} depan");
+            assert!(dark(&back, true) > 100 && dark(&back, false) == 0, "{layout:?} belakang");
+        }
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn beberapa_berkas_bersambung() {
+        let pdf = Path::new(env!("CARGO_MANIFEST_DIR")).join("aset/uji_b5.pdf");
+        let img = std::env::temp_dir().join(format!("fitprint_tumpuk_{}.png", std::process::id()));
+        RgbImage::from_pixel(300, 600, Rgb([0; 3])).save(&img).unwrap();
+        let (a, b) = (Source::File(pdf), Source::File(img.clone()));
+        let mut old = Stack::open(&[a.clone(), b.clone()], &mut Stack::default()).unwrap();
+        assert_eq!(old.files().iter().map(|f| (f.0.len(), f.1)).collect::<Vec<_>>(), [(1, false), (1, true)]);
+        assert!((old.at(1).unwrap().2.0 - 25.4).abs() < 0.1 && old.at(2).is_err());
+        // gagal membuka satu berkas tidak merusak tumpukan lama
+        let e = Stack::open(&[b.clone(), Source::File("tidak ada.pdf".into())], &mut old).err().unwrap();
+        assert!(e.starts_with("tidak ada.pdf: ") && old.docs.len() == 2);
+        // berkas yang sama tidak dibaca ulang
+        std::fs::remove_file(&img).unwrap();
+        assert_eq!(Stack::open(&[b, a], &mut old).unwrap().files()[0].1, true);
     }
 
     #[test]

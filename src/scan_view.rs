@@ -2,8 +2,10 @@
 use crate::{
     app::{dimensions, modal, row, section, FIELD, INNER},
     lang::{count, pages, tf, tr},
-    scan::{self, Page, Setup},
+    ocr,
+    scan::{Page, Setup},
     style::*,
+    worker::{self, Out, Shot, Shown},
 };
 use eframe::egui::*;
 use image::RgbImage;
@@ -24,6 +26,10 @@ const DPIS: [u32; 6] = [150, 200, 300, 400, 600, 1200];
 pub struct Sheet {
     id: u64,
     page: Page,
+    /// Versi satunya (apa adanya atau rapi), yang sedang tidak dipakai
+    other: Option<Shown>,
+    /// Yang dipakai adalah versi rapi
+    clean: bool,
     // shortcut: satu pratinjau (sekitar 3 MB) per halaman tetap di memori; simpan ke disk kalau dokumen ratusan halaman
     look: RgbImage,
     /// Dipindai dengan ukuran Otomatis
@@ -40,7 +46,23 @@ pub struct Busy {
     pub auto: bool,
 }
 
+pub struct Saving {
+    /// Halaman yang sedang dibaca teksnya, dari; (0, 0) = belum mulai atau tidak diminta
+    at: (usize, usize),
+    /// Tutup jendela setelah tersimpan
+    pub close: bool,
+}
+
 pub struct ScanView {
+    /// Layar ini dipakai untuk fotokopi, bukan menyimpan PDF
+    copying: bool,
+    /// Halaman baru memakai versi rapinya; mengikuti pilihan terakhir pengguna
+    clean: bool,
+    /// Teks di PDF bisa dicari; None = Windows ini tidak punya pengenal teks
+    text: Option<bool>,
+    pub saving: Option<Saving>,
+    /// Tombol lanjut ke cetak ditekan
+    pub print: bool,
     /// Urutan di PAPERS; None = Otomatis
     paper: Option<usize>,
     gray: bool,
@@ -48,7 +70,7 @@ pub struct ScanView {
     pages: Vec<Sheet>,
     at: usize,
     next_id: u64,
-    /// Nama berkas tempat halaman yang sekarang sudah disimpan; None setelah ada perubahan apa pun
+    /// Pesan tersimpan untuk halaman yang sekarang; None setelah ada perubahan apa pun
     saved: Option<String>,
     removed: Option<(usize, Sheet)>,
     pub busy: Option<Busy>,
@@ -90,8 +112,9 @@ fn file_name(p: &Path) -> String {
 }
 
 impl ScanView {
-    pub fn new() -> Self {
-        ScanView { paper: None, gray: false, dpi: 300, pages: vec![], at: 0, next_id: 0, saved: None, removed: None, busy: None, ask: None, closing: false, tex: None }
+    pub fn new(copying: bool) -> Self {
+        let text = (!copying && ocr::available()).then_some(true);
+        ScanView { copying, clean: true, text, saving: None, print: false, paper: None, gray: false, dpi: 300, pages: vec![], at: 0, next_id: 0, saved: None, removed: None, busy: None, ask: None, closing: false, tex: None }
     }
 
     pub fn setup(&self) -> Setup {
@@ -101,7 +124,16 @@ impl ScanView {
     }
 
     pub fn unsaved(&self) -> bool {
-        !self.pages.is_empty() && self.saved.is_none()
+        !self.copying && !self.pages.is_empty() && self.saved.is_none()
+    }
+
+    /// Sedang memindai atau menyimpan
+    pub fn working(&self) -> bool {
+        self.busy.is_some() || self.saving.is_some()
+    }
+
+    pub fn sheets(&self) -> impl Iterator<Item = &Page> {
+        self.pages.iter().map(|s| &s.page)
     }
 
     /// "3 halaman belum disimpan"
@@ -114,19 +146,38 @@ impl ScanView {
         self.removed = None;
     }
 
-    fn sheet(&mut self, page: Page, look: RgbImage, auto: bool) -> Sheet {
+    fn sheet(&mut self, shot: Shot, auto: bool) -> Sheet {
         self.next_id += 1;
-        Sheet { id: self.next_id, page, look, auto }
+        let id = self.next_id;
+        match shot.clean {
+            Some((page, look)) if self.clean => Sheet { id, page, look, other: Some(shot.raw), clean: true, auto },
+            other => Sheet { id, page: shot.raw.0, look: shot.raw.1, other, clean: false, auto },
+        }
+    }
+
+    /// Tukar halaman ini antara versi rapi dan apa adanya; halaman berikutnya ikut pilihan ini.
+    fn set_clean(&mut self, on: bool) {
+        self.next_id += 1;
+        let id = self.next_id;
+        if let Some(s) = self.pages.get_mut(self.at).filter(|s| s.clean != on) {
+            let Some((page, look)) = &mut s.other else { return };
+            page.turn = s.page.turn;
+            std::mem::swap(page, &mut s.page);
+            std::mem::swap(look, &mut s.look);
+            (s.clean, s.id) = (on, id);
+            self.clean = on;
+            self.changed();
+        }
     }
 
     /// Terima hasil pindai. Kalau gagal atau dibatalkan, halaman yang ada tidak disentuh.
-    pub fn finish(&mut self, r: Result<Option<(Page, RgbImage)>, String>) -> Result<(), String> {
+    pub fn finish(&mut self, r: Result<Option<Shot>, String>) -> Result<(), String> {
         let Some(b) = self.busy.take() else { return Ok(()) };
         if b.cancel.load(Relaxed) {
             return Ok(());
         }
-        if let Some((page, look)) = r? {
-            let s = self.sheet(page, look, b.auto);
+        if let Some(shot) = r? {
+            let s = self.sheet(shot, b.auto);
             match b.replace.filter(|i| *i < self.pages.len()) {
                 Some(i) => {
                     self.pages[i] = s;
@@ -173,15 +224,15 @@ impl ScanView {
         }
     }
 
-    fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.pages.clear();
         self.at = 0;
         self.tex = None;
         self.changed();
     }
 
-    /// Dialog simpan lalu tulis PDF; true kalau tersimpan.
-    fn save(&mut self, error: &mut Option<String>) -> bool {
+    /// Pilih nama lalu simpan di latar; true kalau penyimpanan dimulai.
+    fn save(&mut self, error: &mut Option<String>, out: &Out, close: bool) -> bool {
         *error = None;
         let dialog = rfd::FileDialog::new().set_title(tr("Save scan", "Simpan hasil pindai")).add_filter("PDF", &["pdf"]).set_file_name(tr("Scan.pdf", "Pindaian.pdf"));
         let Some(p) = dialog.save_file() else { return false };
@@ -192,15 +243,28 @@ impl ScanView {
             *error = Some(tf!("{name} already exists, so it wasn't overwritten. Save again with another name.", "{name} sudah ada, jadi belum ditimpa. Simpan lagi dengan nama lain."));
             return false;
         }
-        let pages: Vec<Page> = self.pages.iter().map(|s| s.page.clone()).collect();
-        match std::fs::write(&path, scan::pdf(&pages)) {
-            Ok(()) => {
-                self.saved = Some(name);
+        self.saving = Some(Saving { at: (0, 0), close });
+        worker::save(path, name, self.sheets().cloned().collect(), self.text == Some(true), out.clone());
+        true
+    }
+
+    pub fn progress(&mut self, done: usize, all: usize) {
+        if let Some(s) = &mut self.saving {
+            s.at = (done, all);
+        }
+    }
+
+    /// Penyimpanan selesai; true kalau jendela diminta ditutup sesudahnya.
+    pub fn saved(&mut self, r: Result<(String, Option<bool>), String>, error: &mut Option<String>) -> bool {
+        let close = self.saving.take().is_some_and(|s| s.close);
+        match r {
+            Ok((name, found)) => {
+                self.saved = Some(if found == Some(false) { tf!("Saved as {name}, but some text can't be searched", "Tersimpan sebagai {name}, tetapi sebagian teksnya tidak bisa dicari") } else { tf!("Saved as {name}", "Tersimpan sebagai {name}") });
                 self.removed = None;
-                true
+                close
             }
             Err(e) => {
-                *error = Some(tf!("Couldn't save {name}. Try another folder, or close the file if it's open. ({e})", "Gagal menyimpan {name}. Coba folder lain, atau tutup berkas itu kalau sedang dibuka. ({e})"));
+                *error = Some(e);
                 false
             }
         }
@@ -235,6 +299,12 @@ impl ScanView {
                 _ => tr("For enlarging small photos, about 5 minutes", "Untuk memperbesar foto kecil, sekitar 5 menit"),
             };
             ui.label(RichText::new(why).font(reg(12.5)).color(pl.muted));
+            if let Some(on) = &mut self.text {
+                row(ui, tr("Text search", "Cari teks"), |ui, _| {
+                    segments(ui, tr("Text search", "Cari teks"), FIELD, on, &[(true, tr("On", "Aktif")), (false, tr("Off", "Mati"))]);
+                });
+                ui.label(RichText::new(tr("Lets you find and copy printed words in the PDF", "Tulisan cetak di PDF bisa dicari dan disalin")).font(reg(12.5)).color(pl.muted));
+            }
         });
 
         if self.pages.is_empty() {
@@ -243,6 +313,15 @@ impl ScanView {
         section(ui, tr("This page", "Halaman ini"), |ui| {
             let Some(s) = self.pages.get(self.at) else { return };
             let (edge, mut whole, lost) = (s.page.edge.is_some(), s.page.whole, s.auto && !s.page.found);
+            if s.other.is_some() {
+                let mut on = s.clean;
+                row(ui, tr("Clean up", "Rapikan"), |ui, _| {
+                    if segments(ui, tr("Clean up", "Rapikan"), FIELD, &mut on, &[(true, tr("On", "Aktif")), (false, tr("Off", "Mati"))]) {
+                        self.set_clean(on);
+                    }
+                });
+                ui.label(RichText::new(tr("Straightens the page and whitens the paper", "Meluruskan halaman dan memutihkan kertasnya")).font(reg(12.5)).color(pl.muted));
+            }
             if edge {
                 row(ui, tr("Edges", "Tepi"), |ui, _| {
                     if segments(ui, tr("Edges", "Tepi"), FIELD, &mut whole, &[(false, tr("Cropped", "Dipotong")), (true, tr("Full", "Utuh"))]) {
@@ -354,7 +433,7 @@ impl ScanView {
     }
 
     /// `blocked` = alasan pindai belum bisa dipakai.
-    pub fn bottom(&mut self, ui: &mut Ui, blocked: Option<&str>, error: &mut Option<String>) {
+    pub fn bottom(&mut self, ui: &mut Ui, blocked: Option<&str>, error: &mut Option<String>, out: &Out) {
         let pl = pal(ui);
         let n = self.pages.len();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -373,12 +452,29 @@ impl ScanView {
                 });
                 return;
             }
+            if let Some(s) = &self.saving {
+                let t = match s.at {
+                    (0, _) => tr("Saving", "Menyimpan").to_string(),
+                    (i, all) => tf!("Reading text, page {i} of {all}", "Membaca teks, halaman {i} dari {all}"),
+                };
+                button(ui, tr("Saving", "Menyimpan"), 240.0, 44.0, Kind::Primary, false);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(Spinner::new().size(16.0).color(pl.text2));
+                    label(ui, t, reg(14.0), pl.text);
+                });
+                return;
+            }
             let next = tf!("Scan page {}", "Pindai halaman {}"; n + 1);
-            if button(ui, blocked.unwrap_or(&next), 240.0, 44.0, Kind::Primary, blocked.is_none()).clicked() {
+            // saat fotokopi, setelah ada halaman langkah berikutnya biasanya mencetak
+            let lead = if self.copying && n > 0 && blocked.is_none() { Kind::Plain } else { Kind::Primary };
+            if button(ui, blocked.unwrap_or(&next), if self.copying { 180.0 } else { 240.0 }, 44.0, lead, blocked.is_none()).clicked() {
                 self.ask = Some(None);
             }
-            if n > 0 && button(ui, &tf!("Save {} to PDF", "Simpan {} ke PDF"; pages(n)), 0.0, 36.0, Kind::Plain, true).clicked() {
-                self.save(error);
+            if self.copying && n > 0 && button(ui, &tf!("Continue to print {}", "Lanjut cetak {}"; pages(n)), 0.0, 44.0, Kind::Primary, true).clicked() {
+                self.print = true;
+            }
+            if !self.copying && n > 0 && button(ui, &tf!("Save {} to PDF", "Simpan {} ke PDF"; pages(n)), 0.0, 36.0, Kind::Plain, true).clicked() {
+                self.save(error, out, false);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if let Some(e) = error.clone() {
@@ -396,7 +492,9 @@ impl ScanView {
                     if button(ui, tr("Start a new document", "Mulai dokumen baru"), 0.0, 36.0, Kind::Plain, true).clicked() {
                         self.clear();
                     }
-                    label(ui, tf!("Saved as {f}", "Tersimpan sebagai {f}"), reg(14.0), pl.ok).on_hover_text(&f);
+                    label(ui, &f, reg(14.0), pl.ok).on_hover_text(&f);
+                } else if self.copying && n > 0 {
+                    label(ui, tr("Check the page, then continue", "Periksa halamannya, lalu lanjutkan"), reg(14.0), pl.text2);
                 } else if n > 0 {
                     label(ui, tf!("{}, not saved yet", "{}, belum disimpan"; pages(n)), reg(14.0), pl.text2);
                 } else {
@@ -407,7 +505,7 @@ impl ScanView {
     }
 
     /// Dialog saat jendela ditutup dengan halaman yang belum disimpan.
-    pub fn guard(&mut self, ctx: &Context, error: &mut Option<String>) {
+    pub fn guard(&mut self, ctx: &Context, error: &mut Option<String>, out: &Out) {
         if !self.closing {
             return;
         }
@@ -418,8 +516,7 @@ impl ScanView {
             ui.allocate_ui_with_layout(vec2(400.0, 44.0), Layout::right_to_left(Align::Center), |ui| {
                 if button(ui, tr("Save to PDF", "Simpan ke PDF"), 0.0, 44.0, Kind::Primary, true).clicked() {
                     // gagal menyimpan: dialog ditutup supaya pesannya terlihat; batal memilih berkas: tetap di sini
-                    if self.save(error) {
-                        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    if self.save(error, out, true) {
                         self.closing = false;
                     } else if error.is_some() {
                         self.closing = false;
@@ -458,7 +555,7 @@ mod tests {
     fn pindai(v: &mut ScanView, dpi: u32, replace: Option<usize>) {
         v.busy = Some(Busy { cancel: Default::default(), replace, stay: false, auto: true });
         let page = Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false, found: false };
-        v.finish(Ok(Some((page, RgbImage::new(1, 1))))).unwrap();
+        v.finish(Ok(Some(Shot { raw: (page, RgbImage::new(1, 1)), clean: None }))).unwrap();
     }
 
     fn urutan(v: &ScanView) -> Vec<u32> {
@@ -467,7 +564,7 @@ mod tests {
 
     #[test]
     fn tambah_ganti_dan_gagal() {
-        let mut v = ScanView::new();
+        let mut v = ScanView::new(false);
         assert!(!v.unsaved());
         pindai(&mut v, 1, None);
         pindai(&mut v, 2, None);
@@ -484,7 +581,7 @@ mod tests {
 
     #[test]
     fn hapus_lalu_urungkan_menjaga_urutan() {
-        let mut v = ScanView::new();
+        let mut v = ScanView::new(false);
         (1..=3).for_each(|i| pindai(&mut v, i, None));
         v.at = 1;
         v.saved = Some("a.pdf".into());
@@ -505,7 +602,7 @@ mod tests {
 
     #[test]
     fn putaran_kembali_ke_nol() {
-        let mut v = ScanView::new();
+        let mut v = ScanView::new(false);
         pindai(&mut v, 1, None);
         v.saved = Some("a.pdf".into());
         v.rotate();
@@ -525,7 +622,7 @@ mod tests {
 
     #[test]
     fn utuh_menandai_belum_disimpan() {
-        let mut v = ScanView::new();
+        let mut v = ScanView::new(false);
         pindai(&mut v, 1, None);
         pindai(&mut v, 2, None);
         v.delete();
@@ -537,8 +634,29 @@ mod tests {
     }
 
     #[test]
+    fn rapikan_menukar_versi() {
+        let mut v = ScanView::new(false);
+        let page = |dpi| Page { jpeg: Default::default(), px: (1, 1), dpi, gray: false, turn: 0, edge: None, whole: false, found: false };
+        v.busy = Some(Busy { cancel: Default::default(), replace: None, stay: false, auto: true });
+        v.finish(Ok(Some(Shot { raw: (page(1), RgbImage::new(1, 1)), clean: Some((page(2), RgbImage::new(2, 2))) }))).unwrap();
+        assert!(v.pages[0].clean && v.pages[0].page.dpi == 2);
+        v.rotate();
+        v.saved = Some("a".into());
+        let id = v.pages[0].id;
+        v.set_clean(false);
+        let s = &v.pages[0];
+        // putaran ikut, gambar di layar dimuat ulang, dan PDF yang lama tidak lagi sama
+        assert_eq!((s.page.dpi, s.page.turn, s.look.width(), v.unsaved()), (1, 1, 1, true));
+        assert!(s.id != id);
+        // halaman berikutnya ikut pilihan terakhir
+        v.busy = Some(Busy { cancel: Default::default(), replace: None, stay: false, auto: true });
+        v.finish(Ok(Some(Shot { raw: (page(3), RgbImage::new(1, 1)), clean: Some((page(4), RgbImage::new(2, 2))) }))).unwrap();
+        assert_eq!(v.pages[1].page.dpi, 3);
+    }
+
+    #[test]
     fn bawaannya_otomatis() {
-        assert!(ScanView::new().setup().auto);
+        assert!(ScanView::new(false).setup().auto);
         assert_eq!(paper_prefix(180.0, 259.0), "B5 · ");
         assert_eq!(paper_prefix(297.0, 210.0), "A4 · ");
         assert_eq!(paper_prefix(170.0, 250.0), "");

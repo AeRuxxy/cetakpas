@@ -1,10 +1,13 @@
 //! Kerja latar: cari printer, buat pratinjau, dan jalankan cetakan tanpa membekukan jendela.
 use crate::lang::{tf, tr};
 use crate::{
-    doc::{clipped, Doc, Scale},
-    ipp::{Caps, Media, Printer, Ticket},
+    clean,
+    doc::{clipped, Look, Source, Stack},
+    ipp::{Caps, Printer, Ticket},
+    ocr,
+    plan::{numbers, Layout, Sheet, Side},
     raster,
-    scan::{Page, Scanner, Setup},
+    scan::{self, Page, Scanner, Setup},
 };
 use image::RgbImage;
 use std::{
@@ -25,7 +28,8 @@ const BATCH: usize = 8;
 pub enum Msg {
     Found(Vec<(String, String)>),
     Printer(String, Result<Caps, String>),
-    Opened(PathBuf, Result<Vec<(f32, f32)>, String>),
+    /// Berkas yang diminta, dan ukuran halaman tiap berkas serta apakah berkasnya gambar
+    Opened(Vec<Source>, Result<Vec<(Vec<(f32, f32)>, bool)>, String>),
     Preview(u64, Result<(RgbImage, [bool; 4]), String>),
     /// Kabar berkala dari printer yang sudah terhubung
     Pulse(String, Result<Caps, String>),
@@ -33,18 +37,31 @@ pub enum Msg {
     Checked(u64, usize, [bool; 4]),
     Progress(String),
     Trouble(Option<String>),
-    /// Lembar ke-, dari, halaman depan, halaman belakang (nomor mulai 1)
-    Flip(usize, usize, usize, usize),
+    /// Lembar ke-, dari, nomor halaman di depan, nomor halaman di belakang
+    Flip(usize, usize, String, String),
     Finished(Result<bool, String>),
-    /// Halaman hasil pindai dan pratinjaunya; Ok(None) = dibatalkan
-    Scanned(Result<Option<(Page, RgbImage)>, String>),
+    /// Ok(None) = dibatalkan
+    Scanned(Result<Option<Shot>, String>),
+    /// Halaman yang teksnya sedang dibaca, dari
+    Saving(usize, usize),
+    /// Nama berkas, dan apakah teksnya bisa dicari (None = memang tidak diminta)
+    Saved(Result<(String, Option<bool>), String>),
+}
+
+/// Satu halaman pindaian dan gambar kecilnya.
+pub type Shown = (Page, RgbImage);
+
+/// Hasil pindai apa adanya, dan versi rapinya kalau ada yang bisa dirapikan.
+pub struct Shot {
+    pub raw: Shown,
+    pub clean: Option<Shown>,
 }
 
 /// Dipanggil setelah pesan dikirim, supaya jendela menggambar ulang.
 #[derive(Clone)]
 pub struct Out(pub Sender<Msg>, pub eframe::egui::Context);
 impl Out {
-    fn send(&self, m: Msg) {
+    pub fn send(&self, m: Msg) {
         let _ = self.0.send(m);
         self.1.request_repaint();
     }
@@ -133,7 +150,9 @@ pub fn scan(host: String, setup: Setup, out: Out) -> Arc<AtomicBool> {
         let r = Scanner { host }.page(&setup, &c).and_then(|p| {
             p.map(|p| {
                 let look = p.preview()?;
-                Ok((p, look))
+                // gagal merapikan bukan alasan membuang pindaiannya
+                let clean = clean::clean(&p).ok().flatten().and_then(|c| Some((c.preview().ok()?, c))).map(|(l, c)| (c, l));
+                Ok(Shot { raw: (p, look), clean })
             })
             .transpose()
         });
@@ -142,9 +161,28 @@ pub fn scan(host: String, setup: Setup, out: Out) -> Arc<AtomicBool> {
     cancel
 }
 
+/// Tulis PDF; `text` = kenali teksnya dulu supaya bisa dicari.
+pub fn save(path: PathBuf, name: String, pages: Vec<Page>, text: bool, out: Out) {
+    thread::spawn(move || {
+        let mut words = vec![];
+        let mut found = text;
+        for (i, p) in pages.iter().enumerate().filter(|_| text) {
+            out.send(Msg::Saving(i + 1, pages.len()));
+            // satu halaman yang gagal dibaca tidak boleh menggagalkan penyimpanan
+            words.push(ocr::read(p).unwrap_or_else(|_| {
+                found = false;
+                vec![]
+            }));
+        }
+        let r = std::fs::write(&path, scan::pdf(&pages, &words)).map_err(|e| tf!("Couldn't save {name}. Try another folder, or close the file if it's open. ({e})", "Gagal menyimpan {name}. Coba folder lain, atau tutup berkas itu kalau sedang dibuka. ({e})"));
+        out.send(Msg::Saved(r.map(|()| (name, text.then_some(found)))));
+    });
+}
+
 pub enum View {
-    Open(PathBuf),
-    Show { id: u64, page: usize, media: Media, margins: [f32; 4], scale: Scale, gray: bool },
+    /// true = berkas yang sudah terbuka dipakai lagi (urutannya diubah), false = baca semuanya dari disk
+    Open(Vec<Source>, bool),
+    Show { id: u64, side: Side, back: bool, look: Look, gray: bool },
     Check(Check),
 }
 
@@ -152,9 +190,7 @@ pub enum View {
 pub struct Check {
     pub round: u64,
     pub pages: Vec<usize>,
-    pub media: Media,
-    pub margins: [f32; 4],
-    pub scale: Scale,
+    pub look: Look,
 }
 
 /// Satu utas memegang dokumen; permintaan pratinjau yang sudah basi dilewati.
@@ -162,7 +198,7 @@ pub struct Check {
 pub fn viewer(out: Out) -> Sender<View> {
     let (tx, rx) = channel::<View>();
     thread::spawn(move || {
-        let mut doc: Option<Doc> = None;
+        let mut doc: Option<Stack> = None;
         let mut next = None;
         let mut check: Option<Check> = None;
         loop {
@@ -175,7 +211,7 @@ pub fn viewer(out: Out) -> Sender<View> {
                     Err(TryRecvError::Empty) => {
                         match c.pages.pop() {
                             // halaman yang gagal dirender dilaporkan oleh pratinjau dan cetakan
-                            Some(p) => out.send(Msg::Checked(c.round, p, d.compose(p, &c.media, c.margins, c.scale, PREVIEW_DPI).map(|i| clipped(&i, c.margins, PREVIEW_DPI)).unwrap_or_default())),
+                            Some(p) => out.send(Msg::Checked(c.round, p, d.side(&vec![Some(p)], false, &c.look, PREVIEW_DPI).map(|i| clipped(&i, c.look.margins, PREVIEW_DPI)).unwrap_or_default())),
                             None => check = None,
                         }
                         continue;
@@ -199,22 +235,25 @@ pub fn viewer(out: Out) -> Sender<View> {
             }
             match v {
                 View::Check(c) => check = Some(c),
-                View::Open(p) => {
-                    (doc, check) = (None, None);
-                    let r = Doc::open(&p).and_then(|d| {
-                        let s = (0..d.pages()).map(|i| d.size(i)).collect::<Result<Vec<_>, _>>()?;
-                        if s.is_empty() {
-                            return Err(tr("This file has no pages.", "File ini tidak punya halaman.").into());
-                        }
-                        doc = Some(d);
-                        Ok(s)
+                View::Open(files, keep) => {
+                    let (mut old, mut none) = (doc.take().unwrap_or_default(), Stack::default());
+                    let r = Stack::open(&files, if keep { &mut old } else { &mut none });
+                    let r = r.map(|s| {
+                        check = None;
+                        let f = s.files();
+                        doc = Some(s);
+                        f
                     });
-                    out.send(Msg::Opened(p, r));
+                    if r.is_err() {
+                        doc = Some(old);
+                    }
+                    out.send(Msg::Opened(files, r));
                 }
-                View::Show { id, page, media, margins, scale, gray } => {
+                View::Show { id, side, back, look, gray } => {
                     if let Some(d) = &doc {
-                        let r = d.compose(page, &media, margins, scale, PREVIEW_DPI).map(|mut i| {
-                            let c = clipped(&i, margins, PREVIEW_DPI);
+                        let r = d.side(&side, back, &look, PREVIEW_DPI).map(|mut i| {
+                            // halaman yang dipaskan ke kotaknya tidak mungkin terpotong
+                            let c = if look.layout == Layout::One { clipped(&i, look.margins, PREVIEW_DPI) } else { [false; 4] };
                             if gray {
                                 i.pixels_mut().for_each(|p| p.0 = [raster::luma(&p.0); 3]);
                             }
@@ -232,13 +271,9 @@ pub fn viewer(out: Out) -> Sender<View> {
 #[derive(Clone)]
 pub struct Order {
     pub printer: Printer,
-    pub path: PathBuf,
-    pub pages: Vec<usize>,
-    pub copies: usize,
-    pub duplex: bool,
-    pub media: Media,
-    pub margins: [f32; 4],
-    pub scale: Scale,
+    pub sources: Vec<Source>,
+    pub sheets: Vec<Sheet>,
+    pub look: Look,
     pub kind: Option<String>,
     pub quality: i32,
     pub dpi: u32,
@@ -261,28 +296,27 @@ pub fn print(o: Order, out: Out) -> Running {
     Running { cancel, flipped }
 }
 
-/// Lembar kertas berurutan: (depan, belakang).
-pub fn sheets(pages: &[usize], copies: usize, duplex: bool) -> Vec<(usize, Option<usize>)> {
-    let one: Vec<_> = pages.chunks(if duplex { 2 } else { 1 }).map(|c| (c[0], c.get(1).copied())).collect();
-    one.iter().copied().cycle().take(one.len() * copies).collect()
+/// "page 3", "pages 8, 1"
+pub fn named(side: &Side) -> String {
+    let many = side.iter().flatten().count() > 1;
+    format!("{} {}", if many { tr("pages", "halaman") } else { tr("page", "halaman") }, numbers(side))
 }
 
 /// Ok(false) = dibatalkan pengguna.
 fn run(o: &Order, out: &Out, cancel: &AtomicBool, flipped: &Receiver<()>) -> Result<bool, String> {
-    let doc = Doc::open(&o.path)?;
-    let sh = sheets(&o.pages, o.copies, o.duplex);
-    let fronts: Vec<usize> = sh.iter().map(|s| s.0).collect();
+    let doc = Stack::open(&o.sources, &mut Stack::default())?;
+    let fronts: Vec<&Side> = o.sheets.iter().map(|s| &s.front).collect();
     let mut done = 0;
     for part in fronts.chunks(BATCH) {
-        if !job(o, &doc, part, (done, fronts.len()), out, cancel)? {
+        if !job(o, &doc, part, false, (done, fronts.len()), out, cancel)? {
             return Ok(false);
         }
         done += part.len();
     }
     // Satu lembar per giliran: urutan tumpukan keluar berbeda tiap printer, jadi tidak ditebak.
-    let backs: Vec<(usize, usize)> = sh.iter().filter_map(|s| s.1.map(|b| (s.0, b))).collect();
+    let backs: Vec<(&Side, &Side)> = o.sheets.iter().filter_map(|s| s.back.as_ref().map(|b| (&s.front, b))).collect();
     for (i, (f, b)) in backs.iter().enumerate() {
-        out.send(Msg::Flip(i + 1, backs.len(), f + 1, b + 1));
+        out.send(Msg::Flip(i + 1, backs.len(), named(f), named(b)));
         loop {
             if cancel.load(Relaxed) {
                 return Ok(false);
@@ -293,25 +327,25 @@ fn run(o: &Order, out: &Out, cancel: &AtomicBool, flipped: &Receiver<()>) -> Res
                 Err(_) => return Ok(false),
             }
         }
-        if !job(o, &doc, &[*b], (i, backs.len()), out, cancel)? {
+        if !job(o, &doc, &[*b], true, (i, backs.len()), out, cancel)? {
             return Ok(false);
         }
     }
     Ok(true)
 }
 
-fn job(o: &Order, doc: &Doc, pages: &[usize], (done, all): (usize, usize), out: &Out, cancel: &AtomicBool) -> Result<bool, String> {
+fn job(o: &Order, doc: &Stack, sides: &[&Side], back: bool, (done, all): (usize, usize), out: &Out, cancel: &AtomicBool) -> Result<bool, String> {
     let mut data = raster::SYNC.to_vec();
-    for (i, p) in pages.iter().enumerate() {
+    for (i, s) in sides.iter().enumerate() {
         if cancel.load(Relaxed) {
             return Ok(false);
         }
-        out.send(Msg::Progress(tf!("Preparing page {} ({} of {all})", "Menyiapkan halaman {} ({} dari {all})"; p + 1, done + i + 1)));
-        let img = doc.compose(*p, &o.media, o.margins, o.scale, o.dpi)?;
-        raster::page(&mut data, &img, &o.media, o.dpi, o.gray, o.quality, pages.len() as u32);
+        out.send(Msg::Progress(tf!("Preparing {} ({} of {all})", "Menyiapkan {} ({} dari {all})"; named(s), done + i + 1)));
+        let img = doc.compose(s, back, &o.look, o.dpi)?;
+        raster::page(&mut data, &img, &o.look.media, o.dpi, o.gray, o.quality, sides.len() as u32);
     }
-    let name = o.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let t = Ticket { name: &name, media: &o.media, kind: o.kind.as_deref(), quality: o.quality, gray: o.gray };
+    let name = o.sources.first().map(Source::name).unwrap_or_default();
+    let t = Ticket { name: &name, media: &o.look.media, kind: o.kind.as_deref(), quality: o.quality, gray: o.gray };
     if cancel.load(Relaxed) {
         return Ok(false);
     }
@@ -321,8 +355,8 @@ fn job(o: &Order, doc: &Doc, pages: &[usize], (done, all): (usize, usize), out: 
     thread::spawn(move || {
         let _ = tx.send(p.document(id, &data));
     });
-    let nums = pages.iter().map(|p| (p + 1).to_string()).collect::<Vec<_>>().join(", ");
-    out.send(Msg::Progress(tf!("Printing page {nums}", "Mencetak halaman {nums}")));
+    let all: Side = sides.iter().flat_map(|s| s.iter().copied()).collect();
+    out.send(Msg::Progress(tf!("Printing {}", "Mencetak {}"; named(&all))));
     let (mut fails, mut asked) = (0, false);
     loop {
         if cancel.load(Relaxed) && !asked {
@@ -395,6 +429,7 @@ pub fn parse_pages(s: &str, total: usize) -> Result<Vec<usize>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{doc::Scale, ipp::Media};
 
     #[test]
     #[ignore]
@@ -422,12 +457,11 @@ mod tests {
         img.save(&p).unwrap();
         let (tx, rx) = channel();
         let v = viewer(Out(tx, Default::default()));
-        let media = Media::known("jis_b5_182x257mm").unwrap();
-        let margins = [3.0, 3.0, 12.7, 3.0];
-        v.send(View::Open(p.clone())).unwrap();
+        let look = Look { media: Media::known("jis_b5_182x257mm").unwrap(), margins: [3.0, 3.0, 12.7, 3.0], scale: Scale::Actual, layout: Layout::One };
+        v.send(View::Open(vec![Source::File(p.clone())], false)).unwrap();
         // Check tepat di belakang Show tidak boleh membuang salah satunya
-        v.send(View::Show { id: 7, page: 0, media: media.clone(), margins, scale: Scale::Actual, gray: true }).unwrap();
-        v.send(View::Check(Check { round: 3, pages: vec![0], media, margins, scale: Scale::Actual })).unwrap();
+        v.send(View::Show { id: 7, side: vec![Some(0)], back: false, look: look.clone(), gray: true }).unwrap();
+        v.send(View::Check(Check { round: 3, pages: vec![0], look })).unwrap();
         let (mut shown, mut checked) = (false, false);
         while !(shown && checked) {
             match rx.recv_timeout(Duration::from_secs(20)).unwrap() {
@@ -444,6 +478,29 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn simpan_pdf_di_latar() {
+        let mut jpeg = vec![];
+        let img = RgbImage::from_pixel(200, 300, image::Rgb([255; 3]));
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&img).unwrap();
+        let page = Page { jpeg: Arc::new(jpeg), px: (200, 300), dpi: 100, gray: false, turn: 0, edge: None, whole: false, found: false };
+        let path = std::env::temp_dir().join(format!("fitprint_simpan_{}.pdf", std::process::id()));
+        let (tx, rx) = channel();
+        let out = Out(tx, Default::default());
+        save(path.clone(), "a.pdf".into(), vec![page.clone(), page.clone()], ocr::available(), out.clone());
+        let wait = |rx: &Receiver<Msg>| loop {
+            if let Msg::Saved(r) = rx.recv_timeout(Duration::from_secs(30)).unwrap() {
+                break r;
+            }
+        };
+        assert_eq!(wait(&rx), Ok(("a.pdf".into(), ocr::available().then_some(true))));
+        assert_eq!(Stack::open(&[Source::File(path.clone())], &mut Stack::default()).unwrap().files()[0].0.len(), 2);
+        let _ = std::fs::remove_file(&path);
+        // folder yang tidak ada: pesannya sampai, bukan diam
+        save(path.join("x.pdf"), "x.pdf".into(), vec![page], false, out);
+        assert!(wait(&rx).is_err());
     }
 
     #[test]
@@ -505,27 +562,20 @@ mod tests {
         });
         let o = Order {
             printer: Printer { host: "127.0.0.47".into() },
-            path: "uji.png".into(),
-            pages: vec![0],
-            copies: 1,
-            duplex: false,
-            media: Media::known("jis_b5_182x257mm").unwrap(),
-            margins: [3.0; 4],
-            scale: Scale::Fit,
+            sources: vec![],
+            sheets: vec![],
+            look: Look { media: Media::known("jis_b5_182x257mm").unwrap(), margins: [3.0; 4], scale: Scale::Fit, layout: Layout::One },
             kind: None,
             quality: 4,
             dpi: 72,
             gray: true,
         };
         let (tx, _rx) = channel();
-        let doc = Doc::Image(RgbImage::from_pixel(50, 70, image::Rgb([255; 3])));
-        assert_eq!(job(&o, &doc, &[0], (0, 1), &Out(tx, Default::default()), &cancel), Ok(false));
+        let p = std::env::temp_dir().join(format!("fitprint_batal_{}.png", std::process::id()));
+        RgbImage::from_pixel(50, 70, image::Rgb([255; 3])).save(&p).unwrap();
+        let doc = Stack::open(&[Source::File(p.clone())], &mut Stack::default()).unwrap();
+        let _ = std::fs::remove_file(p);
+        assert_eq!(job(&o, &doc, &[&vec![Some(0)]], false, (0, 1), &Out(tx, Default::default()), &cancel), Ok(false));
         assert_eq!(tries.load(Relaxed), 2);
-    }
-
-    #[test]
-    fn urutan_lembar() {
-        assert_eq!(sheets(&[0, 1, 2], 2, true), [(0, Some(1)), (2, None), (0, Some(1)), (2, None)]);
-        assert_eq!(sheets(&[0, 1], 1, false), [(0, None), (1, None)]);
     }
 }

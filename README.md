@@ -13,11 +13,16 @@ FitPrint was called CetakPas up to version 0.3.0. Your saved settings carry over
 - **Paper sizes straight from the printer.** The list is read from your printer over Wi-Fi, and you can add custom sizes in mm.
 - **A preview that matches the print.** Areas the printer can't reach are hatched, and every page you are about to print is checked for cut-off content.
 - **Three scales:** actual size 100%, Fit, and Fill.
+- **Several pages per side:** 2 or 4 pages on each side of the paper, or a booklet you fold in half.
+- **Several files at once:** add, reorder and remove files, then print them in one go. Each document starts on a new sheet.
 - **Page selection:** ranges like `1-3,5`, odd pages only, or even pages only.
 - **Two-sided printing by hand,** guided sheet by sheet.
-- **Quick settings** for A4 70 gsm, B5 75 gsm, and A4 glossy.
+- **Paper presets:** save up to four combinations of paper size, type and quality, and switch with one press.
+- **Photocopy:** scan paper, check the preview, then print copies.
 - **Scan to PDF** from the scanner glass: combine several pages into one file, and rotate, rescan or delete pages before saving.
 - **Auto crop:** finds the paper edges on the glass and crops the rest. You can restore the full scan for any page.
+- **Clean up:** straightens tilted pages and whitens gray paper. The original scan is kept, so you can switch it off for any page.
+- **Text search:** printed words in your scans can be found and copied in the PDF. Windows does the reading on your computer.
 - Print quality, black and white mode, number of copies, and ink levels.
 - **English or Indonesian,** with a dark (default) or light theme, or one that matches Windows.
 
@@ -57,13 +62,17 @@ The result is `target\release\fitprint.exe`. The app icon is embedded with `wind
 
 If something would be cut off, choose **Fit** to shrink the page into the printable area.
 
+To save paper, choose 2, 4 or **Booklet** under **Per side**. Booklets use both sides: FitPrint prints the fronts first, then shows you how to turn each sheet for the back. Fold the finished stack in half.
+
 ## Scanning
 
 1. In the menu, choose **Scan to PDF**.
 2. Place the paper face down on the glass, lined up with the marked corner of the scanner.
 3. Leave **Paper on the glass** on **Auto**, or choose A4, B5 or A5. Choose the color and resolution (150 to 1200 dpi), then press **Scan page 1**. Repeat for more pages.
-4. If the crop isn't right, choose **Full** under **Edges**. Cropping only hides the area outside the paper; the full image stays inside the PDF.
-5. Press **Save to PDF** (the button also shows the number of pages), then choose a name and folder.
+4. If **Clean up** changed something it shouldn't have, such as a photo, turn it off for that page. If the crop isn't right, choose **Full** under **Edges** (shown when **Clean up** is off). Cropping only hides the area outside the paper; the full image stays inside the PDF.
+5. Press **Save to PDF** (the button also shows the number of pages), then choose a name and folder. With **Text search** on, saving takes a few seconds longer per page.
+
+Text search uses the text recognition languages installed in Windows. Indonesian isn't one of them, but the English one reads Indonesian print well. Numbers joined to letters are its weak spot, and it doesn't read handwriting reliably. Clean up works up to 600 dpi.
 
 Higher resolutions take longer. On an HP DeskJet 2900 series, one color page takes about 15 seconds at 300 dpi, 1 minute at 600 dpi, and 5 minutes at 1200 dpi.
 
@@ -88,6 +97,10 @@ Code comments and [DESIGN.md](DESIGN.md), which records the design direction, ar
 | `src/app.rs` | Window, menu, print settings, and preview |
 | `src/scan_view.rs` | Scan screen |
 | `src/scan.rs` | Scanning over eSCL and building the PDF |
+| `src/clean.rs` | Straightening and whitening scans |
+| `src/ocr.rs` | Text recognition through Windows |
+| `src/plan.rs` | Which page goes on which side of which sheet |
+| `src/preset.rs` | Paper presets |
 | `src/lang.rs` | English and Indonesian text |
 | `src/style.rs` | Colors, fonts, and controls |
 | `src/worker.rs` | Background work: finding printers, previews, printing, and scanning |
@@ -97,7 +110,7 @@ Code comments and [DESIGN.md](DESIGN.md), which records the design direction, ar
 
 ## Privacy
 
-Files are only sent to the printer on your network. FitPrint stores the printer's address and name, the paper size, the theme, and the language in `%APPDATA%\FitPrint\config.txt`.
+Files are only sent to the printer on your network. FitPrint stores the printer's address and name, the paper size and presets, the theme, and the language in `%APPDATA%\FitPrint\config.txt`.
 
 ## License
 

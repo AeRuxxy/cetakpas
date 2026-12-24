@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
+mod clean;
 mod doc;
 mod ipp;
 mod lang;
+mod ocr;
+mod plan;
+mod preset;
 mod raster;
 mod scan;
 mod scan_view;

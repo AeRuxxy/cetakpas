@@ -4,11 +4,15 @@ Mencatat arah yang sudah dipakai aplikasi. Nilai pastinya ada di `src/style.rs`;
 
 ## Tugas layar
 
-Ada tiga layar: menu, cetak, dan pindai.
+Ada tiga layar: menu, cetak, dan pindai. Fotokopi memakai layar pindai lalu layar cetak, tanpa layar baru.
 
-Menu menunjukkan printer yang dipakai (nama, keadaan, sisa tinta) lalu bertanya mau cetak atau pindai. Keduanya pekerjaan yang sama pentingnya, jadi dua ubinnya sama besar. Berkas yang ditarik ke jendela langsung membuka layar cetak. Ganti printer hanya ada di menu; dari layar lain, status printer yang tidak siap bisa ditekan untuk ke sana.
+Menu menunjukkan printer yang dipakai (nama, keadaan, sisa tinta) lalu bertanya mau cetak atau pindai. Keduanya pekerjaan yang sama pentingnya, jadi dua ubinnya sama besar. Fotokopi satu baris yang lebih rendah di bawahnya, karena gabungan keduanya, bukan pekerjaan baru. Berkas yang ditarik ke jendela langsung membuka layar cetak. Ganti printer hanya ada di menu; dari layar lain, status printer yang tidak siap bisa ditekan untuk ke sana.
 
 Layar cetak, satu keputusan: **apakah hasil di kertas ini sudah benar untuk dicetak?** Karena itu pratinjau kertas paling besar, setelan di kiri mengikuti urutan keputusan (berkas, kertas, tata letak, hasil), dan tombol Cetak menyebut jumlah halaman serta kertasnya.
+
+Kalau satu sisi berisi beberapa halaman, pratinjau menampilkan satu sisi kertas dalam arah baca, dan panahnya berpindah antar sisi. Yang dikirim ke printer diputar sendiri.
+
+Fotokopi tidak pernah langsung mencetak: pindaiannya diperiksa dulu, lalu pratinjaunya, baru tombol Cetak.
 
 Layar pindai memakai susunan yang sama: setelan di kiri, halaman di tengah, tombol di bawah. Tombol Pindai halaman selalu paling kanan karena ditekan berulang kali, jadi tempatnya tidak boleh pindah saat tombol Simpan muncul. Halaman yang belum disimpan tetap ada saat kembali ke menu, dan menutup jendela bertanya dulu.
 
@@ -18,7 +22,7 @@ Pengguna: mahasiswa yang mencetak bahan kuliah di printer rumahan dengan kertas 
 
 Kertas digambar seperti gambar teknik: garis ukuran dalam mm dengan garis miring di ujungnya, dan arsiran pada tepi yang tidak terjangkau printer. Arsiran berarti "tinta tidak sampai di sini", tidak pernah dipakai sebagai hiasan. Logo di menu sama dengan ikon aplikasi: lembar di antara empat sudut.
 
-Tanda sudut di kiri atas kertas kosong dan di gambar menu berarti "rapatkan kertas ke sudut ini di kaca scanner". Di layar pindai tidak ada arsiran.
+Tanda sudut di kiri atas kertas kosong dan di gambar menu berarti "rapatkan kertas ke sudut ini di kaca scanner". Di layar pindai tidak ada arsiran. Garis lipat buklet memakai garis panjang-pendek seperti gambar teknik, warna aksen.
 
 ## Warna
 
@@ -42,7 +46,7 @@ Tanda sudut di kiri atas kertas kosong dan di gambar menu berarti "rapatkan kert
 - Kartu printer satu baris saja, supaya dua ubin di bawahnya yang menonjol. Gambar printernya garis tipis dan generik, tidak meniru produk mana pun.
 - Panggung menempel ke tepi jendela dan dipisah garis rambut dari panel, tanpa sudut membulat.
 - Bayangan hanya untuk benda yang benar-benar di atas: kertas, daftar pilihan, dialog.
-- Ikon hanya panah, tambah, dan kurang.
+- Ikon hanya panah, tambah, kurang, dan silang untuk mengeluarkan dari daftar.
 
 ## Gerak
 
@@ -53,6 +57,7 @@ Hanya warna tombol dan ubin yang memudar sekitar 0,12 detik saat disentuh, supay
 - Status tidak boleh basi. "Siap" berarti printer baru saja menjawab.
 - Isi terpotong diperiksa di semua halaman yang akan dicetak, bukan hanya yang terlihat.
 - Pratinjau sama dengan cetakan, termasuk mode hitam-putih.
+- Rapikan mengubah hasil pindai, jadi aslinya selalu disimpan dan bisa dikembalikan per halaman.
 - Kontrol yang terkunci menyebutkan alasannya di dekatnya.
 - Pesan gangguan menyebut apa yang terjadi dan langkah berikutnya.
 - Dua bahasa: Inggris bawaannya, Indonesia bisa dipilih di menu. Keduanya bahasa sehari-hari, tanpa emoji dan istilah teknis printer. Kedua teks ditulis berdampingan lewat `tr` dan `tf!` di `src/lang.rs`.

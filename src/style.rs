@@ -214,8 +214,10 @@ pub enum Icon {
     Left,
     Right,
     Down,
+    Up,
     Minus,
     Plus,
+    Cross,
 }
 
 pub fn button(ui: &mut Ui, text: &str, w: f32, h: f32, kind: Kind, enabled: bool) -> Response {
@@ -287,7 +289,9 @@ pub fn draw(p: &Painter, icon: Icon, o: Pos2, color: Color32) {
         Icon::Left => &[&[(2.0, -4.5), (-2.5, 0.0), (2.0, 4.5)]],
         Icon::Right => &[&[(-2.0, -4.5), (2.5, 0.0), (-2.0, 4.5)]],
         Icon::Down => &[&[(-4.0, -2.0), (0.0, 2.0), (4.0, -2.0)]],
+        Icon::Up => &[&[(-4.0, 2.0), (0.0, -2.0), (4.0, 2.0)]],
         Icon::Minus => &[&[(-4.5, 0.0), (4.5, 0.0)]],
+        Icon::Cross => &[&[(-3.5, -3.5), (3.5, 3.5)], &[(-3.5, 3.5), (3.5, -3.5)]],
         Icon::Plus => &[&[(-4.5, 0.0), (4.5, 0.0)], &[(0.0, -4.5), (0.0, 4.5)]],
     };
     for l in lines {
