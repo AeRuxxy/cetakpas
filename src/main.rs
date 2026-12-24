@@ -3,6 +3,7 @@ mod app;
 mod doc;
 mod ipp;
 mod raster;
+mod scan;
 mod style;
 mod worker;
 
