@@ -3,6 +3,7 @@ use crate::{
     doc::{clipped, Doc, Scale},
     ipp::{Caps, Media, Printer, Ticket},
     raster,
+    scan::{Page, Scanner, Setup},
 };
 use image::RgbImage;
 use std::{
@@ -34,6 +35,8 @@ pub enum Msg {
     /// Lembar ke-, dari, halaman depan, halaman belakang (nomor mulai 1)
     Flip(usize, usize, usize, usize),
     Finished(Result<bool, String>),
+    /// Halaman hasil pindai dan pratinjaunya; Ok(None) = dibatalkan
+    Scanned(Result<Option<(Page, RgbImage)>, String>),
 }
 
 /// Dipanggil setelah pesan dikirim, supaya jendela menggambar ulang.
@@ -119,6 +122,23 @@ pub fn pulse(host: String, out: Out) {
         let r = Printer { host: host.clone() }.caps();
         out.send(Msg::Pulse(host, r));
     });
+}
+
+/// Pindai satu halaman; yang dikembalikan tanda batalnya.
+pub fn scan(host: String, setup: Setup, out: Out) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let c = cancel.clone();
+    thread::spawn(move || {
+        let r = Scanner { host }.page(&setup, &c).and_then(|p| {
+            p.map(|p| {
+                let look = p.preview()?;
+                Ok((p, look))
+            })
+            .transpose()
+        });
+        out.send(Msg::Scanned(r));
+    });
+    cancel
 }
 
 pub enum View {

@@ -4,6 +4,7 @@ mod doc;
 mod ipp;
 mod raster;
 mod scan;
+mod scan_view;
 mod style;
 mod worker;
 

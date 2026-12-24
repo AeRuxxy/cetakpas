@@ -1,6 +1,6 @@
 # CetakPas
 
-Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang didukung printer Anda, termasuk B5 JIS dan ukuran khusus. Dibuat karena aplikasi bawaan printer sering hanya menawarkan A4 dan Letter.
+Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang didukung printer Anda, termasuk B5 JIS dan ukuran khusus, serta memindai kertas menjadi PDF. Dibuat karena aplikasi bawaan printer sering hanya menawarkan A4 dan Letter.
 
 ![Jendela CetakPas dengan pratinjau halaman di kertas B5](aset/tampilan.png)
 
@@ -12,6 +12,7 @@ Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang diduk
 - **Pilihan halaman:** rentang seperti `1-3,5`, ganjil saja, atau genap saja.
 - **Bolak-balik manual** yang dipandu lembar demi lembar.
 - **Setelan cepat** untuk A4 70 gsm, B5 75 gsm, dan A4 glossy.
+- **Pindai ke PDF** dari kaca scanner: beberapa halaman menjadi satu berkas, bisa diputar, dipindai ulang, atau dihapus sebelum disimpan.
 - Kualitas cetak, mode hitam-putih, jumlah salinan, sisa tinta, serta tema terang dan gelap.
 
 ## Yang dibutuhkan
@@ -20,6 +21,8 @@ Aplikasi Windows untuk mencetak PDF dan gambar di semua ukuran kertas yang diduk
 - Printer jaringan yang mendukung IPP dan PWG Raster, di Wi-Fi yang sama. Printer bersertifikat Mopria umumnya mendukungnya.
 
 Sejauh ini baru dicoba dengan HP DeskJet seri 2900. Printer lain mungkin bisa, tetapi belum diuji. Printer yang hanya tersambung lewat USB tidak didukung.
+
+Untuk memindai, printernya harus punya scanner yang mendukung eSCL dan tersambung lewat Wi-Fi.
 
 ## Unduh
 
@@ -41,12 +44,19 @@ Hasilnya ada di `target\release\cetakpas.exe`. Ikon aplikasi ditanam memakai `wi
 
 ## Memakai
 
-1. Buka CetakPas. Printer di Wi-Fi dicari otomatis. Kalau tidak ketemu, pilih **Ganti printer** lalu isi alamat IP-nya.
+1. Buka CetakPas, lalu pilih **Cetak berkas**. Printer di Wi-Fi dicari otomatis. Kalau tidak ketemu, pilih **Ganti printer** lalu isi alamat IP-nya.
 2. Tarik berkas PDF, PNG, atau JPG ke jendela.
 3. Pilih kertas yang ada di tray, lalu periksa pratinjaunya.
 4. Tekan **Cetak**.
 
 Kalau ada isi yang terpotong, pilih **Paskan** agar halaman diperkecil sampai masuk area cetak.
+
+## Memindai
+
+1. Di menu, pilih **Pindai ke PDF**.
+2. Taruh kertas menghadap ke kaca, rapatkan ke sudut yang bertanda di scanner.
+3. Pilih ukuran kertas, warna, dan ketajaman, lalu tekan **Pindai halaman 1**. Ulangi untuk halaman berikutnya.
+4. Tekan **Simpan ke PDF**.
 
 ## Tes
 
@@ -64,9 +74,11 @@ $env:CETAKPAS_HOST = "192.168.1.25"; cargo test -- --ignored
 
 | Berkas | Isi |
 |---|---|
-| `src/app.rs` | Jendela, setelan, dan pratinjau |
+| `src/app.rs` | Jendela, menu, setelan cetak, dan pratinjau |
+| `src/scan_view.rs` | Layar pindai |
+| `src/scan.rs` | Pindai lewat eSCL dan penyusunan PDF |
 | `src/style.rs` | Warna, huruf, dan kontrol |
-| `src/worker.rs` | Kerja latar: cari printer, pratinjau, dan cetak |
+| `src/worker.rs` | Kerja latar: cari printer, pratinjau, cetak, dan pindai |
 | `src/ipp.rs` | Komunikasi dengan printer (IPP) |
 | `src/raster.rs` | Penyusunan data cetak (PWG Raster) |
 | `src/doc.rs` | Membuka berkas dan menata halaman di kertas |

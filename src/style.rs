@@ -312,7 +312,7 @@ mod tests {
             }
             for (a, b, min) in [
                 (p.muted, p.panel, 4.5), (p.muted, p.raised, 4.5), (p.muted, p.disabled, 4.5),
-                (p.ok, p.panel, 4.5), (p.warn_ink, p.panel, 4.5), (p.warn_ink, p.warn_bg, 4.5), (p.warn_ink, p.stage, 4.5), (p.err_ink, p.panel, 4.5),
+                (p.ok, p.panel, 4.5), (p.warn_ink, p.panel, 4.5), (p.warn_ink, p.hover, 4.5), (p.warn_ink, p.control, 4.5), (p.warn_ink, p.warn_bg, 4.5), (p.warn_ink, p.stage, 4.5), (p.err_ink, p.panel, 4.5),
                 (Color32::WHITE, p.accent, 4.5), (Color32::WHITE, p.accent_hover, 4.5),
                 (p.border, p.panel, 3.0), (p.border, p.raised, 3.0), (p.border, p.control, 3.0), (p.border, p.stage, 2.4), (p.accent, p.panel, 3.0),
                 (p.warn, p.panel, 3.0), (p.err, p.panel, 3.0), (p.border_strong, p.stage, 3.0),
