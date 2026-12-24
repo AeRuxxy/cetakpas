@@ -379,12 +379,14 @@ fn job(o: &Order, doc: &Stack, sides: &[&Side], back: bool, (done, all): (usize,
             Ok(_) => fails = 0,
             Err(e) => {
                 fails += 1;
-                if fails > 5 {
+                // DeskJet 2900 diam total saat kertasnya habis, jadi beri waktu mengisi tray (tiap percobaan sekitar 11 detik)
+                if fails > if cancel.load(Relaxed) { 5 } else { 30 } {
                     return Err(tf!("Lost the connection to the printer. Check which pages came out before printing again. ({e})", "Sambungan ke printer terputus. Cek kertas yang sudah keluar sebelum mencetak ulang. ({e})"));
                 }
             }
         }
-        out.send(Msg::Trouble(o.printer.trouble()));
+        let quiet = || tr("The printer stopped answering. Check that it has paper and no error light.", "Printer berhenti menjawab. Cek kertasnya dan lampu peringatannya.").to_string();
+        out.send(Msg::Trouble(if fails > 0 { Some(quiet()) } else { o.printer.trouble() }));
         thread::sleep(Duration::from_millis(1000));
     }
 }
