@@ -106,8 +106,8 @@ pub struct App {
     down: bool,
     ip: String,
     file: Option<Open>,
-    /// Berkas sedang dibaca; daftar dikunci supaya tidak diubah dari keadaan lama
-    opening: bool,
+    /// Permintaan buka yang belum dijawab; selama ada, daftar dikunci supaya tidak diubah dari keadaan lama
+    opening: usize,
     media: Media,
     custom: bool,
     cw: String,
@@ -239,7 +239,7 @@ impl App {
             show_ip: false,
             down: false,
             file: None,
-            opening: false,
+            opening: 0,
             media: Media::known(&key).or(Media::known("iso_a4_210x297mm")).unwrap(),
             custom: false,
             cw: "182".into(),
@@ -329,7 +329,8 @@ impl App {
 
     fn load(&mut self, sources: Vec<Source>, keep: bool) {
         self.error = None;
-        self.opening = true;
+        self.note = None;
+        self.opening += 1;
         let _ = self.viewer.send(View::Open(sources, keep));
     }
 
@@ -340,7 +341,7 @@ impl App {
         let (w, h) = first.size();
         let same = (w.min(h) - self.media.w.min(self.media.h)).abs() <= 3.0 && (w.max(h) - self.media.w.max(self.media.h)).abs() <= 3.0;
         self.scale = if same { Scale::Actual } else { Scale::Fit };
-        self.gray = pages.iter().all(|p| p.gray);
+        self.gray = pages.iter().all(|p| p.gray) && self.caps().is_none_or(|c| c.gray);
         self.go(Mode::Print);
         self.load(vec![Source::Scan(std::sync::Arc::new(scan::pdf(&pages, &[])))], false);
     }
@@ -442,6 +443,8 @@ impl App {
                     // IP lama bisa saja sudah dipakai printer lain
                     Ok(c) if !self.chosen && !self.known.is_empty() && c.id != self.known => self.search(),
                     Ok(c) => {
+                        let (w, h) = (self.media.w, self.media.h);
+                        self.custom &= c.custom.is_some_and(|(a, b, x, y)| (a..=x).contains(&w) && (b..=y).contains(&h));
                         if !self.custom {
                             let pick = c.media.iter().find(|m| m.key == self.media.key).or(c.media.iter().find(|m| m.key.starts_with("iso_a4"))).unwrap_or(&c.media[0]);
                             self.media = pick.clone();
@@ -483,7 +486,7 @@ impl App {
                     }
                 }
                 Msg::Opened(sources, Ok(files)) => {
-                    self.opening = false;
+                    self.opening = self.opening.saturating_sub(1);
                     // rentang dan ganjil-genap milik daftar yang lama
                     self.file = Some(Open::new(sources, files));
                     self.retitle();
@@ -496,8 +499,9 @@ impl App {
                     self.clip = [false; 4];
                 }
                 Msg::Opened(_, Err(e)) => {
-                    // daftar yang lama masih terbuka
-                    self.opening = false;
+                    // daftar yang lama masih terbuka; pratinjaunya bisa ikut terlewat, jadi diminta lagi
+                    self.want = None;
+                    self.opening = self.opening.saturating_sub(1);
                     self.error = Some(e);
                 }
                 Msg::Preview(id, r) if id == self.seq => match r {
@@ -557,7 +561,7 @@ impl App {
 
     /// Minta pratinjau dan pemeriksaan baru hanya kalau ada yang berubah.
     fn refresh(&mut self) {
-        let Some(total) = self.file.as_ref().filter(|_| !self.opening).map(|f| f.sizes.len()) else { return };
+        let Some(total) = self.file.as_ref().filter(|_| self.opening == 0).map(|f| f.sizes.len()) else { return };
         let look = self.look();
         if self.setup.as_ref() != Some(&look) {
             self.round += 1;
@@ -989,14 +993,14 @@ impl App {
         let pl = pal(ui);
         let Some(f) = &self.file else {
             section(ui, tr("File", "Berkas"), |ui| {
-                if button(ui, tr("Open PDF, PNG or JPG", "Buka PDF, PNG, atau JPG"), INNER, 36.0, Kind::Plain, !self.opening).clicked() {
+                if button(ui, tr("Open PDF, PNG or JPG", "Buka PDF, PNG, atau JPG"), INNER, 36.0, Kind::Plain, self.opening == 0).clicked() {
                     self.pick(false);
                 }
             });
             return;
         };
         let (names, counts, scanned) = (f.sources.iter().map(Source::name).collect::<Vec<_>>(), f.counts.clone(), f.scanned());
-        let (many, on) = (names.len() > 1, !self.opening);
+        let (many, on) = (names.len() > 1, self.opening == 0);
         // urutan baru daftar berkas, sebagai nomor lama
         let mut order: Option<Vec<usize>> = None;
         let (mut add, mut change, mut again) = (false, false, false);
@@ -1362,7 +1366,7 @@ impl App {
             let name = self.paper_name();
             let bad_size = self.custom && self.custom_media().is_err();
             let (text, ok) = match (&self.file, &pages) {
-                _ if self.opening => (tr("Opening files", "Membuka berkas").to_string(), false),
+                _ if self.opening > 0 => (tr("Opening files", "Membuka berkas").to_string(), false),
                 (None, _) => (tr("Choose a file first", "Pilih berkas dulu").to_string(), false),
                 _ if matches!(self.link, Link::Lost(_)) => (tr("Printer not responding", "Printer tidak menjawab").into(), false),
                 _ if self.caps().is_none() => (tr("Printer not connected", "Printer belum terhubung").into(), false),
@@ -1533,6 +1537,10 @@ impl eframe::App for App {
             }
         }
         self.scan.guard(&ctx, &mut self.error, &self.out);
+        // menyimpan sambil menutup: kemajuannya harus terlihat, dan jangan sampai cetakan dimulai di tengahnya
+        if self.scan.saving.is_some() && self.mode != Mode::Scan {
+            self.go(Mode::Scan);
+        }
         if let Some(replace) = self.scan.ask.take().or(self.copy.ask.take()) {
             self.start_scan(replace);
         }

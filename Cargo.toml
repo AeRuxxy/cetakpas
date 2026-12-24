@@ -1,6 +1,6 @@
 [package]
 name = "fitprint"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Windows app that prints PDFs and images on every paper size your printer supports"

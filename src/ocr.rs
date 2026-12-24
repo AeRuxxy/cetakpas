@@ -30,7 +30,9 @@ pub fn available() -> bool {
 /// Halaman tegak: dipotong, diputar, abu-abu.
 fn upright(p: &Page) -> Result<GrayImage, String> {
     let [x, y, w, h] = p.crop();
-    let gray = imageops::grayscale(&imageops::crop_imm(&decode(&p.jpeg)?, x, y, w, h).to_image());
+    // abu-abu dulu, dan yang utuh dilepas sebelum diputar: halaman 1200 dpi berwarna 400 MB
+    let full = image::DynamicImage::ImageRgb8(decode(&p.jpeg)?).into_luma8();
+    let gray = if (x, y, w, h) == (0, 0, full.width(), full.height()) { full } else { imageops::crop_imm(&full, x, y, w, h).to_image() };
     Ok(match p.turn % 4 {
         1 => imageops::rotate90(&gray),
         2 => imageops::rotate180(&gray),

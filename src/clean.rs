@@ -11,6 +11,8 @@ const UNIFORM: usize = 60;
 const SPREAD: u8 = 10;
 /// Latar lebih gelap dari ini = kertas berwarna atau foto
 const LIGHT: u8 = 190;
+/// Selisih antarkanal lebih dari ini = kertas berwarna; memutihkannya menggeser semua warna di halaman
+const TINT: u8 = 24;
 /// Latar seterang ini sudah putih; mengodekan ulang hanya menurunkan mutu
 const WHITE: u8 = 253;
 /// Kemiringan diluruskan sampai RANGE, mulai TILT (derajat). Dicari sampai SEARCH supaya halaman
@@ -35,13 +37,14 @@ struct Raw {
 
 /// Halaman yang sudah diluruskan dan diputihkan; None = tidak ada yang perlu diubah atau tidak aman diubah.
 pub fn clean(p: &Page) -> Result<Option<Page>, String> {
-    if p.dpi == 0 || p.dpi > MAX_DPI {
+    if !(50..=MAX_DPI).contains(&p.dpi) {
         return Ok(None);
     }
     let mut img = load(p)?;
     let Some(level) = ring(&img, p.dpi) else { return Ok(None) };
     let paper = &level.median[..img.n];
-    let whiten = level.uniform && paper.iter().all(|m| *m >= LIGHT) && paper.iter().any(|m| *m < WHITE);
+    let tint = paper.iter().max().zip(paper.iter().min()).map_or(0, |(a, b)| a - b);
+    let whiten = level.uniform && tint <= TINT && paper.iter().all(|m| *m >= LIGHT) && paper.iter().any(|m| *m < WHITE);
     let angle = skew(&img, p.dpi).filter(|a| a.abs() >= TILT);
     if !whiten && angle.is_none() {
         return Ok(None);
@@ -179,7 +182,7 @@ fn profile(points: &[(f32, f32)]) -> (f32, f64, f64) {
     let mut best = coarse.iter().copied().fold((0.0, 0.0), |b, c| if c.1 > b.1 { c } else { b });
     let around = best.0;
     for i in -10..=10 {
-        let a = around + i as f32 * 0.02;
+        let a = (around + i as f32 * 0.02).clamp(-SEARCH, SEARCH);
         let s = score(a);
         if s > best.1 {
             best = (a, s);
@@ -235,6 +238,17 @@ fn rotate(src: &Raw, deg: f32, fill: [u8; 3]) -> Raw {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sudut_di_ujung_pencarian_tidak_panik() {
+        // garis miring 12 derajat sampai pojok: puncaknya persis di batas
+        for deg in [-12.0f32, 12.0] {
+            let t = deg.to_radians().tan();
+            let mut p: Vec<(f32, f32)> = (0..9).flat_map(|k| (9..926).map(move |x| (x as f32, (x as f32 * t + k as f32 * 100.0).rem_euclid(926.0).floor()))).collect();
+            p.extend([(925.0, 925.0); 300]);
+            assert!(profile(&p).0.abs() <= SEARCH);
+        }
+    }
     use image::{Rgb, RgbImage, imageops};
 
     fn page(img: RgbImage, dpi: u32, gray: bool) -> Page {
